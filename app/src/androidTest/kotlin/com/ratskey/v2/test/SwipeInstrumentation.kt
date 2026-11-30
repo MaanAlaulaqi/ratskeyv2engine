@@ -1,0 +1,617 @@
+package com.ratskey.v2.test
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import com.ratskey.engine.RankedLexicon
+import com.ratskey.engine.TraceBuilder
+import com.ratskey.engine.WordRecognitionEngine
+import com.ratskey.v2.layout.LayoutRepository
+import com.ratskey.v2.ui.SetupActivity
+
+/** Native instrumentation smoke test, requiring a dedicated emulator with this IME selected. */
+class SwipeInstrumentation : Instrumentation() {
+    private val report = StringBuilder()
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+
+    override fun onStart() {
+        try {
+            val automation = uiAutomation
+            val info = automation.serviceInfo
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+            targetContext
+                .getSharedPreferences("keyboard_preferences", 0)
+                .edit()
+                .putString("language", "en")
+                .putString("layout", "default")
+                .putBoolean("auto_cap", false)
+                .commit()
+            val activity =
+                startActivitySync(
+                    Intent(targetContext, SetupActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                    as SetupActivity
+            val normal = activity.findViewById<EditText>(android.R.id.input)
+            val password = activity.findViewById<EditText>(android.R.id.edit)
+            focus(activity, normal)
+            val keyboard = waitForKeyboard()
+            report.appendLine("Keyboard bounds: $keyboard")
+            screenshot("before")
+            val layouts = LayoutRepository(targetContext)
+            val lang = layouts.language("en")
+            val rowHeight = keyboard.height() / 4
+            val alpha = layouts.build(lang.alpha, keyboard.width(), rowHeight).geometry
+            val display = layouts.build(lang.layout, keyboard.width(), rowHeight)
+            fun point(c: Char): Pair<Float, Float> {
+                val k = display.keys.first { it.spec.code == c.code }.geometry
+                return (keyboard.left + k.x + k.width / 2f) to (keyboard.top + k.y + k.height / 2f)
+            }
+            val c = point('c')
+            val a = point('a')
+            val t = point('t')
+            // A tap must reach the editor while a second pointer is still down.
+            val b = point('b')
+            val overlapTime = SystemClock.uptimeMillis()
+            inject(overlapTime, overlapTime, MotionEvent.ACTION_DOWN, listOf(0 to a))
+            SystemClock.sleep(20)
+            inject(
+                overlapTime,
+                overlapTime + 20,
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(0 to a, 1 to b),
+            )
+            SystemClock.sleep(20)
+            val releaseAt = SystemClock.uptimeMillis()
+            inject(overlapTime, releaseAt, MotionEvent.ACTION_POINTER_UP, listOf(0 to a, 1 to b))
+            await("first tap while second pointer remains down") { text(normal) == "a" }
+            report.appendLine("PASS immediate overlapping tap before final pointer release")
+            inject(overlapTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(1 to b))
+            await("second overlapping tap") { text(normal) == "ab" }
+            report.appendLine("PASS overlapping taps are not duplicated")
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(200)
+            val time = SystemClock.uptimeMillis()
+            // Two independent fingers overlap while the first traverses C to T.
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to c))
+            SystemClock.sleep(35)
+            inject(
+                time,
+                time + 35,
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(0 to c, 1 to a),
+            )
+            val middle = midpoint(c, t)
+            SystemClock.sleep(20)
+            inject(time, time + 55, MotionEvent.ACTION_MOVE, listOf(0 to middle, 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 80, MotionEvent.ACTION_MOVE, listOf(0 to t, 1 to a))
+            SystemClock.sleep(25)
+            inject(
+                time,
+                time + 105,
+                MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(0 to t, 1 to a),
+            )
+            SystemClock.sleep(25)
+            inject(time, time + 130, MotionEvent.ACTION_UP, listOf(0 to t))
+            val trace0 =
+                TraceBuilder(0, time, alpha)
+                    .apply {
+                        acquire(c.first - keyboard.left, c.second - keyboard.top, time)
+                        acquire(
+                            middle.first - keyboard.left,
+                            middle.second - keyboard.top,
+                            time + 55,
+                        )
+                        acquire(t.first - keyboard.left, t.second - keyboard.top, time + 80)
+                    }
+                    .finish(time + 130)
+            val trace1 =
+                TraceBuilder(1, time + 35, alpha)
+                    .apply { acquire(a.first - keyboard.left, a.second - keyboard.top, time + 35) }
+                    .finish(time + 105)
+            val engine =
+                targetContext.assets.open("dictionaries/en_100k.dic").reader().use {
+                    WordRecognitionEngine(RankedLexicon.read(it, lang.rules.mapping), lang.rules)
+                }
+            val ranked = engine.analyze(listOf(trace0, trace1)).candidates
+            val expected =
+                ranked.firstOrNull()?.word
+                    ?: error("Reference gesture unexpectedly produced no candidates")
+            try {
+                await("two-finger input '$expected'") { text(normal) == expected }
+            } catch (e: Throwable) {
+                report.appendLine("Actual dummy input: '${text(normal)}'")
+                screenshot("after")
+                throw e
+            }
+            report.appendLine("PASS simultaneous two-pointer recognition: $expected")
+            val alternative = ranked.firstOrNull { it.word != expected }?.word
+            if (alternative != null) {
+                await("visible alternative '$alternative'") {
+                    val node = findCandidate(alternative) ?: return@await false
+                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                await("selected suggestion '$alternative'") { text(normal) == alternative }
+                report.appendLine("PASS ranked candidate selection: $alternative")
+            }
+            val chosen = alternative ?: expected
+            tap(a.first, a.second)
+            await("automatic spacing after a gesture word") { text(normal) == "$chosen a" }
+            report.appendLine("PASS gesture word spacing")
+            focus(activity, password)
+            val passwordKeyboard = waitForKeyboard()
+            val pwLayout =
+                layouts.build(lang.layout, passwordKeyboard.width(), passwordKeyboard.height() / 4)
+            fun passwordTap(code: Int) {
+                val k = pwLayout.keys.first { it.spec.code == code }.geometry
+                tap(
+                    passwordKeyboard.left + k.x + k.width / 2f,
+                    passwordKeyboard.top + k.y + k.height / 2f,
+                )
+            }
+            passwordTap('a'.code)
+            passwordTap(32)
+            passwordTap(32)
+            passwordTap('b'.code)
+            await("literal dummy password") { text(password) == "a  b" }
+            report.appendLine("PASS password retains both spaces and literal characters")
+            focus(activity, normal)
+            waitForKeyboard()
+            runOnMainSync { normal.setText("") }
+            val fresh = waitForKeyboard()
+            val freshLayout = layouts.build(lang.layout, fresh.width(), fresh.height() / 4)
+            fun normalTap(code: Int) {
+                val k = freshLayout.keys.first { it.spec.code == code }.geometry
+                tap(fresh.left + k.x + k.width / 2f, fresh.top + k.y + k.height / 2f)
+            }
+            normalTap('h'.code)
+            normalTap('i'.code)
+            normalTap(32)
+            await("normal text after password") {
+                text(normal).endsWith(" ") && text(normal).isNotBlank()
+            }
+            report.appendLine("PASS normal typing resumes after password")
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(200)
+            val freshAlpha = layouts.build(lang.alpha, fresh.width(), fresh.height() / 4).geometry
+            val correctionTraces =
+                "teh"
+                    .mapIndexed { index, char ->
+                        val key = freshLayout.keys.first { it.spec.code == char.code }.geometry
+                        val start = 100L + 100 * index
+                        TraceBuilder(index, start, freshAlpha)
+                            .apply {
+                                acquire(key.x + key.width / 2f, key.y + key.height / 2f, start)
+                            }
+                            .finish(start + 25)
+                    }
+            val corrections = engine.correct(correctionTraces, freshAlpha, "teh").candidates
+            val corrected = corrections.firstOrNull()?.word ?: "teh"
+            "teh ".forEach { normalTap(it.code) }
+            await("typed correction '$corrected'") { text(normal) == "$corrected " }
+            report.appendLine("PASS typed-word correction: $corrected")
+            val correctionAlternative = corrections.firstOrNull { it.word != corrected }?.word
+            if (correctionAlternative != null) {
+                await("alternate typed correction") {
+                    findCandidate(correctionAlternative)
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+                await("chosen typed correction") { text(normal) == "$correctionAlternative " }
+                report.appendLine("PASS alternate typed-word candidate: $correctionAlternative")
+            }
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(200)
+            val both = waitForKeyboard()
+            val bothLayout = layouts.build(lang.layout, both.width(), both.height() / 4)
+            val bothAlpha = layouts.build(lang.alpha, both.width(), both.height() / 4).geometry
+            fun pair(c: Char): Pair<Float, Float> {
+                val key = bothLayout.keys.first { it.spec.code == c.code }.geometry
+                return (both.left + key.x + key.width / 2f) to (both.top + key.y + key.height / 2f)
+            }
+            fun rank(a: Char, b: Char, c: Char, d: Char, time: Long): String? {
+                fun trace(
+                    tag: Int,
+                    start: Long,
+                    end: Long,
+                    first: Char,
+                    last: Char,
+                ): com.ratskey.engine.GestureTrace {
+                    val p = pair(first)
+                    val q = pair(last)
+                    return TraceBuilder(tag, start, bothAlpha)
+                        .apply {
+                            acquire(p.first - both.left, p.second - both.top, start)
+                            val middle = midpoint(p, q)
+                            acquire(middle.first - both.left, middle.second - both.top, time + 55)
+                            acquire(q.first - both.left, q.second - both.top, time + 80)
+                        }
+                        .finish(end)
+                }
+                return engine
+                    .analyze(
+                        listOf(
+                            trace(0, time, time + 130, a, b),
+                            trace(1, time + 35, time + 105, c, d),
+                        )
+                    )
+                    .candidates
+                    .firstOrNull()
+                    ?.word
+            }
+            val moving =
+                listOf(
+                        "th" to "er",
+                        "wo" to "rd",
+                        "he" to "lo",
+                        "ca" to "rt",
+                        "te" to "st",
+                        "go" to "od",
+                    )
+                    .firstOrNull { (left, right) ->
+                        rank(left[0], left[1], right[0], right[1], 100L) != null
+                    } ?: error("No viable two-moving-finger fixture")
+            val (left, right) = moving
+            val time2 = SystemClock.uptimeMillis()
+            val expected2 = rank(left[0], left[1], right[0], right[1], time2)!!
+            inject(time2, time2, MotionEvent.ACTION_DOWN, listOf(0 to pair(left[0])))
+            SystemClock.sleep(35)
+            inject(
+                time2,
+                time2 + 35,
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(0 to pair(left[0]), 1 to pair(right[0])),
+            )
+            SystemClock.sleep(20)
+            inject(
+                time2,
+                time2 + 55,
+                MotionEvent.ACTION_MOVE,
+                listOf(
+                    0 to midpoint(pair(left[0]), pair(left[1])),
+                    1 to midpoint(pair(right[0]), pair(right[1])),
+                ),
+            )
+            SystemClock.sleep(25)
+            inject(
+                time2,
+                time2 + 80,
+                MotionEvent.ACTION_MOVE,
+                listOf(0 to pair(left[1]), 1 to pair(right[1])),
+            )
+            SystemClock.sleep(25)
+            inject(
+                time2,
+                time2 + 105,
+                MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(0 to pair(left[1]), 1 to pair(right[1])),
+            )
+            SystemClock.sleep(25)
+            inject(time2, time2 + 130, MotionEvent.ACTION_UP, listOf(0 to pair(left[1])))
+            try {
+                await("two moving fingers '$expected2'") { text(normal) == expected2 }
+            } catch (error: Throwable) {
+                report.appendLine("Actual two-moving input: '${text(normal)}'")
+                throw error
+            }
+            report.appendLine(
+                "PASS two simultaneously moving fingers: $expected2 (paths $left + $right)"
+            )
+            waitForIdleSync()
+            SystemClock.sleep(600)
+            screenshot("success")
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(250)
+            fun performSwipe(letters: String): com.ratskey.engine.GestureTrace {
+                val path =
+                    letters.map(::pair).zipWithNext().flatMap { (p, q) ->
+                        listOf(p, midpoint(p, q))
+                    } + listOf(pair(letters.last()))
+                val start = SystemClock.uptimeMillis()
+                val swipe = TraceBuilder(101, start, bothAlpha)
+                path.forEachIndexed { index, p ->
+                    val time = start + index * 25L
+                    swipe.acquire(p.first - both.left, p.second - both.top, time)
+                    inject(
+                        start,
+                        time,
+                        if (index == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE,
+                        listOf(0 to p),
+                    )
+                    SystemClock.sleep(25)
+                }
+                val end = start + path.size * 25L
+                inject(start, end, MotionEvent.ACTION_UP, listOf(0 to path.last()))
+                return swipe.finish(end)
+            }
+            // A tap and a later swipe must share the same unfinished word, even after restart.
+            fun mixedSwipe(restart: Boolean): String {
+                val down = SystemClock.uptimeMillis()
+                inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to pair('d')))
+                SystemClock.sleep(25)
+                inject(down, down + 25, MotionEvent.ACTION_UP, listOf(0 to pair('d')))
+                await("unfinished d") { text(normal) == "d" }
+                if (restart) {
+                    runOnMainSync {
+                        activity
+                            .getSystemService(InputMethodManager::class.java)
+                            .restartInput(normal)
+                    }
+                    SystemClock.sleep(350)
+                    waitForKeyboard()
+                }
+                val prefix =
+                    TraceBuilder(100, down, bothAlpha)
+                        .apply {
+                            acquire(pair('d').first - both.left, pair('d').second - both.top, down)
+                        }
+                        .finish(down + 25)
+                val expectedWord =
+                    engine.analyze(listOf(prefix, performSwipe("oing"))).candidates.first().word
+                check(expectedWord == "doing") { "Mixed fixture ranked '$expectedWord'" }
+                try {
+                    await("mixed tap and swipe '$expectedWord' (restart=$restart)") {
+                        text(normal) == expectedWord
+                    }
+                } catch (error: Throwable) {
+                    report.appendLine("Actual mixed input: '${text(normal)}'")
+                    throw error
+                }
+                report.appendLine("PASS mixed tap and swipe (restart=$restart): $expectedWord")
+                return expectedWord
+            }
+            mixedSwipe(false)
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(250)
+            val mixed = mixedSwipe(true)
+            runOnMainSync {
+                activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            }
+            SystemClock.sleep(350)
+            waitForKeyboard()
+            val nextWord = engine.analyze(listOf(performSwipe("cat"))).candidates.first().word
+            await("consecutive swipe spacing after restart") { text(normal) == "$mixed $nextWord" }
+            report.appendLine("PASS consecutive swipe spacing after restart: $mixed $nextWord")
+            tap(pair('a').first, pair('a').second)
+            await("word spacing after restart") { text(normal) == "$mixed $nextWord a" }
+            report.appendLine("PASS automatic word spacing after restart")
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(250)
+            await("readable emoji toolbar button") {
+                findCandidate("☺ Emoji")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            await("emoji picker tabs") {
+                findCandidate("Unicode") != null && findCandidate("Emotes") != null
+            }
+            await("emoji catalog loaded") { pickerHas("grinning face") }
+            waitForIdleSync()
+            screenshot("emoji-picker")
+            await("Unicode tab") {
+                findCandidate("Unicode")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            await("Unicode browsing controls") {
+                findCandidate("Math") != null && findCandidate("Blocks") != null
+            }
+            val math =
+                com.ratskey.v2.data.SymbolCatalog(targetContext).use {
+                    it.unicodePage("", "block:Mathematical Operators", 0, 144)
+                }
+            check(math.firstOrNull()?.text == "∀") {
+                "Unicode catalog did not return mathematical operators"
+            }
+            // Unicode glyph cells are visible but not consistently exposed as accessibility nodes.
+            // Verify the actual first tile by tapping it and checking the host editor.
+            SystemClock.sleep(700)
+            waitForIdleSync()
+            screenshot("unicode-picker")
+            val mathButton = findCandidate("Math") ?: error("Math filter disappeared")
+            val mathBounds = Rect()
+            mathButton.getBoundsInScreen(mathBounds)
+            val density = targetContext.resources.displayMetrics.density
+            tap(mathBounds.left + 32 * density, mathBounds.bottom + 34 * density)
+            await("Unicode tile inserts the expected scalar") { text(normal) == "∀" }
+            report.appendLine("PASS enlarged emoji and Unicode picker controls")
+            runOnMainSync { activity.finish() }
+            android.util.Log.i("RatsKeyV2Smoke", "$report")
+            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+        } catch (error: Throwable) {
+            android.util.Log.e("RatsKeyV2Smoke", "$report", error)
+            finish(
+                Activity.RESULT_CANCELED,
+                Bundle().apply {
+                    putString("stream", "\n$report\nFAIL: ${error.stackTraceToString()}")
+                },
+            )
+        }
+    }
+
+    private fun focus(activity: Activity, edit: EditText) {
+        runOnMainSync {
+            edit.requestFocus()
+            edit.setSelection(edit.text.length)
+            edit.requestRectangleOnScreen(Rect(0, 0, edit.width, edit.height), true)
+        }
+        SystemClock.sleep(500)
+        runOnMainSync {
+            activity
+                .getSystemService(InputMethodManager::class.java)
+                .showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+            if (android.os.Build.VERSION.SDK_INT >= 30)
+                edit.windowInsetsController?.show(android.view.WindowInsets.Type.ime())
+        }
+        SystemClock.sleep(800)
+    }
+
+    private fun text(edit: EditText): String {
+        var value = ""
+        runOnMainSync { value = edit.text.toString() }
+        return value
+    }
+
+    private fun await(label: String, condition: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < end) {
+            if (condition()) return
+            SystemClock.sleep(100)
+        }
+        error("Timed out waiting for $label")
+    }
+
+    private fun screenshot(name: String) {
+        val bitmap = uiAutomation.takeScreenshot() ?: return
+        targetContext.openFileOutput("instrument-$name.png", 0).use {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+        bitmap.recycle()
+    }
+
+    private fun waitForKeyboard(): Rect {
+        var bounds: Rect? = null
+        var stable = 0
+        await("keyboard accessibility node") {
+            for (window in uiAutomation.windows) {
+                if (
+                    window.type !=
+                        android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                )
+                    continue
+                val root = window.root ?: continue
+                val node = findKeyboard(root) ?: continue
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (
+                    rect.width() > 0 &&
+                        rect.height() > 0 &&
+                        rect.bottom <= targetContext.resources.displayMetrics.heightPixels
+                ) {
+                    if (bounds == rect) stable++ else stable = 0
+                    bounds = rect
+                    if (stable >= 3) return@await true
+                }
+            }
+            false
+        }
+        return bounds!!
+    }
+
+    private fun pickerHas(value: String): Boolean {
+        fun contains(node: AccessibilityNodeInfo): Boolean {
+            if (
+                node.text?.toString()?.contains(value, ignoreCase = true) == true ||
+                    node.contentDescription?.toString()?.contains(value, ignoreCase = true) == true
+            )
+                return true
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                if (contains(child)) return true
+            }
+            return false
+        }
+        return uiAutomation.windows.any { window ->
+            window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                window.root?.let(::contains) == true
+        }
+    }
+
+    private fun findCandidate(word: String): AccessibilityNodeInfo? {
+        for (window in uiAutomation.windows) {
+            if (window.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+                continue
+            val root = window.root ?: continue
+            root
+                .findAccessibilityNodeInfosByText(word)
+                .firstOrNull { it.text?.toString() == word && it.isClickable }
+                ?.let {
+                    return it
+                }
+        }
+        return null
+    }
+
+    private fun findKeyboard(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.contentDescription?.toString() == "RatsKey gesture keyboard") return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findKeyboard(child)?.let {
+                return it
+            }
+        }
+        return null
+    }
+
+    private fun midpoint(a: Pair<Float, Float>, b: Pair<Float, Float>) =
+        ((a.first + b.first) / 2f) to ((a.second + b.second) / 2f)
+
+    private fun tap(x: Float, y: Float) {
+        val time = SystemClock.uptimeMillis()
+        inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to (x to y)))
+        SystemClock.sleep(25)
+        inject(time, time + 25, MotionEvent.ACTION_UP, listOf(0 to (x to y)))
+        SystemClock.sleep(30)
+    }
+
+    private fun inject(
+        down: Long,
+        time: Long,
+        action: Int,
+        pointers: List<Pair<Int, Pair<Float, Float>>>,
+    ) {
+        val properties =
+            pointers
+                .map { (id, _) ->
+                    MotionEvent.PointerProperties().apply {
+                        id.also { this.id = it }
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    }
+                }
+                .toTypedArray()
+        val coords =
+            pointers
+                .map { (_, point) ->
+                    MotionEvent.PointerCoords().apply {
+                        x = point.first
+                        y = point.second
+                        pressure = 1f
+                        size = 1f
+                    }
+                }
+                .toTypedArray()
+        val event =
+            MotionEvent.obtain(
+                down,
+                time,
+                action,
+                pointers.size,
+                properties,
+                coords,
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0,
+            )
+        try {
+            check(uiAutomation.injectInputEvent(event, true)) { "Touch injection rejected" }
+        } finally {
+            event.recycle()
+        }
+    }
+}

@@ -1,0 +1,9 @@
+Unmodified Noto fonts for the Unicode picker, redistributed under the
+SIL Open Font License 1.1 (OFL.txt). The full font name and copyright
+records are embedded in each file.
+
+Noto Sans Math 3.000 — Copyright 2022 Google LLC.
+Noto Sans Symbols 2.003 and Noto Sans Symbols 2 2.008 — Copyright 2022
+The Noto Project Authors (https://github.com/notofonts/symbols).
+Noto Music 2.004 — Copyright 2022 The Noto Project Authors
+(https://github.com/notofonts/music).

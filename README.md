@@ -1,0 +1,115 @@
+# RatsKey V2 Engine
+
+A fresh Kotlin implementation of the RatsKey concurrent-finger Android keyboard. The original
+TwistedRail/RatsKey checkout at commit `3c0e0c3` is the behavioral reference, not the application
+architecture. The new application has its own package, settings, dictionaries and cache, and can
+be installed beside RatsKey without replacing it.
+
+## Build and install
+
+Requires JDK 17 and Android SDK platform 35. Gradle 8.9 and Kotlin 2.1.21 are pinned in the build.
+
+```bash
+./gradlew :engine:test :app:testDebugUnitTest :app:assembleDebug
+```
+
+APK: `app/build/outputs/apk/debug/ratskeyv2engine-debug.apk`. A tested copy is also saved at `artifacts/ratskeyv2engine-debug.apk`.
+
+The local `local.properties` points to the installed SDK on this laptop. On another machine,
+set `ANDROID_HOME` or create a local SDK path. Open the project root in Android Studio.
+
+Install the APK, open **RatsKey V2 Engine**, enable the input method, then select it. The setup
+screen contains a normal test field and a dummy password field. Minimum Android API is 23;
+the app targets API 35.
+
+## What is implemented
+
+- Concurrent multi-finger gesture capture, historical motion samples, landmark detection,
+  trajectory-neighbor distances, original recursive matching and empirical scoring.
+- The original frequency ordering, normalization tables, prefix combinations,
+  double-tap splitting, case processing, typed-word correction and personal-dictionary offset.
+- One- and two-finger recognition, ranked selectable candidates, manual key input,
+  symbol/number/phone pages, Shift, delete, spacebar cursor navigation, language switching.
+- English, Arabic, German, Spanish, French and Italian ranked dictionaries imported byte-for-byte.
+  Hungarian layout is retained; the upstream project did not include a Hungarian main dictionary.
+- Arabic long-press alternates and diacritics, QWERTY/QWERTZ/Dvorak layout overrides,
+  language-specific default layouts.
+- Literal password and PIN mode, no suggestions or learning for password fields,
+  no network permission, respect for editors requesting no personalized learning.
+- Offline emoji search, Unicode search by name/code point/Alt code/LaTeX, and text emotes.
+- Separate Kotlin theme profiles with presets, custom colors and vertical/horizontal gradients.
+
+## Architecture
+
+```
+Android MotionEvent                    Native input method / InputConnection
+       |                                          ^
+GestureKeyboardView (Canvas)                      |
+       |                                          |
+MultiTouchSession -> TraceBuilder       TypingSession / RecognitionCache
+       |                                          ^
+       v                                          |
+GestureTrace -> GestureMatcher <- RankedLexicon --+
+                       |                          |
+                 ProbabilityModel           WordRecognitionEngine
+```
+
+### :engine (Kotlin/JVM, no Android dependency)
+
+| Source | Responsibility |
+|---|---|
+| `KeyboardGeometry.kt` | Coordinate correction, hit testing and distance geometry |
+| `MultiTouchSession.kt` | Independent pointer IDs, timestamps, batches and discontinuities |
+| `TraceBuilder.kt` | Sample acquisition, key transitions, landmarks and neighborhood tables |
+| `GestureTrace.kt` | Completed trace and key models |
+| `GestureMatcher.kt` | Recursive interleaving search and per-candidate scoring |
+| `ProbabilityModel.kt` | Exact original single-precision probability tables |
+| `CharacterMapping.kt` | Original Latin and custom language token maps |
+| `RankedLexicon.kt` | Frequency-ordered packed token storage |
+| `WordRecognitionEngine.kt` | Dictionary scan, ranking, correction, prefixes and output |
+
+### :app (Kotlin/Android)
+
+- `layout/`: data-driven layout parsing and positioned keys.
+- `ui/`: custom View/Canvas input surface, setup screen, offline symbol picker.
+- `ime/`: editor policy, lifecycle, direct input operations, synchronous recognition and
+  composing/commit behavior. No `Keyboard` or `KeyboardView` production dependencies.
+- `data/`: dictionaries, symbols and theme persistence.
+
+The app does not directly access the scorer's internal working buffers. Dictionary IO and
+personal dictionary persistence run off-thread and publish ready snapshots. Recognition
+and editor mutations execute directly on the input thread: no recognition-result queue or
+worker-to-main callback. Ordinary overlapping taps are delivered upon their own release;
+a later qualifying swipe may replace their composition using the original trace once.
+Version 0.1.2 also retains unfinished-word traces and pending word boundaries across verified
+same-editor restarts; completed swipe paths remain visible until the next touch. The scorer
+and dictionary ranking are unchanged.
+
+## Verification
+
+See [docs/PARITY.md](docs/PARITY.md) for how the original Java reference is used in test scope
+and for the limits of the parity claim. To run device smoke tests on a dedicated API 35
+emulator:
+
+```bash
+./tools/test-emulator.sh emulator-5556
+```
+
+This installs and selects the debug IME only on the specified emulator, then injects actual
+multi-pointer touchscreen events into the test editor. Do not run it on a personal phone.
+
+See [the emulator screenshot](docs/emulator-smoke-test.png), [picker design](docs/PICKER-DESIGN.md), and the [final verification record](docs/VERIFICATION.txt).
+
+## Remaining work
+
+The recognition core is a behavioral port, not a new predictive model. The reimplemented
+Android interaction layer has not been exhaustively proven equivalent to the original
+for every app, gesture shortcut, layout, locale or editor transition. The older keyboard
+has advanced interaction shortcuts, emoji variant handling and a richer appearance editor
+that are not all reproduced in this first V2 version. Physical-device ergonomics, IME
+accessibility virtual keys, performance on low-end phones and install/upgrade testing
+remain important before replacing the original keyboard.
+
+The project carries the original notices and bundled data licenses. Verify inherited
+code and data provenance before publishing a distribution; this project has not been
+published or pushed anywhere.

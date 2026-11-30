@@ -1,0 +1,4 @@
+RatsKey
+Original RatsKey contributions are licensed under Apache License 2.0.
+The bundled fonts, datasets and other third-party materials retain their respective licenses.
+Emoji search includes Unicode CLDR 49 annotation data; see app/src/main/assets/emoji/CLDR-LICENSE.txt.

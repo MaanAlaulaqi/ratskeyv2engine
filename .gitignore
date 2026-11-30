@@ -1,0 +1,80 @@
+# Gradle and Android Studio state
+.gradle/
+build/
+**/build/
+.idea/
+*.iml
+local.properties
+.externalNativeBuild/
+.cxx/
+
+# Local diagnostics and signing credentials
+*.log
+*.hprof
+*.jks
+*.keystore
+.env
+
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+build/
+
+# Gradle repositories and cache
+.gradle/
+
+# Local configuration file (contains local paths to Android SDK, etc.)
+local.properties
+
+# Log files
+*.log
+
+# Android Studio / IntelliJ files
+.idea/
+*.iml
+*.ipr
+*.iws
+captures/
+.externalNativeBuild/
+.cxx/
+output-metadata.json
+
+# Keystore files and sensitive signing credentials
+*.jks
+*.keystore
+
+# Google Services configuration file (usually contains API keys)
+google-services.json
+
+# Android Profiling and memory dumps
+*.hprof
+
+# Operating System files
+.DS_Store
+Thumbs.db
+
+# misc.
+*.zip
+evidence/
+# Application-specific log files
+*.log
+
+# Kate editor recovery files
+*.kate-swp
+
+# Kotlin build caches and machine-local toolchain state
+.kotlin/
+mise.local.toml

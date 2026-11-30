@@ -1,0 +1,11 @@
+RatsKey Unicode 18 symbol catalog
+
+Unicode Character Database © 1991–2026 Unicode, Inc. See LICENSE-Unicode.txt.
+
+The command mapping is derived from unicode-math 0.8r, maintained by Will Robertson.
+Copyright 2006–2018 Will Robertson, 2010–2017 Philipp Stephani, 2011–2017 Joseph
+Wright, 2012–2015 Khaled Hosny. LPPL 1.3c or later, see LICENSE-LPPL.txt.
+
+Matplotlib mathtext command data © 2012– Matplotlib Development Team.
+All Rights Reserved. See LICENSE-Matplotlib.txt. This catalog extracts tex2uni's
+command/code-point pairs and merges them with unicode-math and braced aliases.

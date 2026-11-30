@@ -1,0 +1,479 @@
+package com.ratskey.v2.ime
+
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import com.ratskey.engine.GestureTrace
+import com.ratskey.engine.KeyboardGeometry
+import com.ratskey.engine.RecognitionResult
+import com.ratskey.engine.WordCandidate
+import com.ratskey.engine.WordRecognitionEngine
+import com.ratskey.v2.layout.Language
+import com.ratskey.v2.ui.KeyTap
+import com.ratskey.v2.ui.TouchBatch
+
+/**
+ * Owns one editor's composing state. Input and recognition execute in order on the input thread,
+ * against a dictionary snapshot already prepared off-thread.
+ */
+class TypingSession(
+    private val connection: () -> InputConnection?,
+    private val cache: RecognitionCache,
+    private val observer: Observer,
+) {
+    interface Observer {
+        fun candidates(words: List<WordCandidate>, typedWord: String?)
+
+        fun autoCapitalize(enabled: Boolean)
+    }
+
+    private val selection = SelectionState()
+    private var composing = ""
+    private var compositionNeedsRestore = false
+    private var reportedComposition = false
+
+    private data class EditorIdentity(
+        val packageName: String?,
+        val fieldId: Int,
+        val inputType: Int,
+    )
+
+    private var identity: EditorIdentity? = null
+    private val traces = mutableListOf<GestureTrace>()
+    private var swipeComplete = false
+    private var pendingSpace = false
+    private var currentCandidates = emptyList<WordCandidate>()
+
+    private data class CompletedCorrection(val text: String, val delimiter: String)
+
+    private var completedCorrection: CompletedCorrection? = null
+    private var eligibleToLearn: String? = null
+    private var language: Language? = null
+    private var geometry: KeyboardGeometry? = null
+    private var policy = EditorPolicy(true, false, false, false, false)
+    private var editorOptions = 0
+    var autoCorrect = true
+    var autoSpace = false
+    var autoCap = true
+
+    fun begin(info: EditorInfo, language: Language) {
+        clearLocal()
+        selection.reset(info.initialSelStart, info.initialSelEnd)
+        policy = EditorPolicy.from(info)
+        identity = EditorIdentity(info.packageName, info.fieldId, info.inputType)
+        this.language = language
+        editorOptions = info.imeOptions
+        observer.autoCapitalize(
+            !policy.literal && autoCap && language.capitalization && info.initialSelStart == 0
+        )
+    }
+
+    /** Resume only a verified normal editor; never carry state across password boundaries. */
+    fun resume(info: EditorInfo, language: Language): Boolean {
+        val next = EditorPolicy.from(info)
+        if (
+            policy.literal ||
+                next.literal ||
+                this.language?.code != language.code ||
+                identity != EditorIdentity(info.packageName, info.fieldId, info.inputType) ||
+                !selection.canResume(info.initialSelStart, info.initialSelEnd)
+        )
+            return false
+        if (composing.isNotEmpty()) {
+            val editor = connection() ?: return false
+            if (editor.getTextBeforeCursor(composing.length, 0)?.toString() != composing)
+                return false
+            val cursor = if (info.initialSelEnd >= 0) info.initialSelEnd else selection.cursorEnd
+            if (cursor < composing.length) return false
+            selection.restoreComposition(cursor, composing.length)
+            compositionNeedsRestore = true
+        }
+        policy = next
+        editorOptions = info.imeOptions
+        return true
+    }
+
+    /**
+     * Some editors drop their composing span during a restart despite retaining the text. Restore a
+     * verified span before replacing it, never append a second copy of the prefix.
+     */
+    private fun reconcileComposition(replaceCompleted: Boolean = false) {
+        if (!compositionNeedsRestore || policy.literal || (swipeComplete && !replaceCompleted))
+            return
+        compositionNeedsRestore = false
+        if (composing.isEmpty()) return
+        val editor = connection() ?: return clearLocal()
+        val start = selection.compositionOrigin ?: return clearLocal()
+        val end = selection.cursorEnd
+        if (
+            editor.getTextBeforeCursor(composing.length, 0)?.toString() != composing ||
+                !editor.setComposingRegion(start, end)
+        ) {
+            clearLocal()
+            selection.finishComposition()
+        }
+    }
+
+    fun end() {
+        clearLocal()
+        identity = null
+    }
+
+    fun setGeometry(value: KeyboardGeometry?) {
+        geometry = value
+    }
+
+    fun changeLanguage(value: Language) {
+        run {
+            finishWord()
+            language = value
+            pendingSpace = false
+            observer.autoCapitalize(false)
+        }
+    }
+
+    private fun clearLocal() {
+        composing = ""
+        compositionNeedsRestore = false
+        reportedComposition = false
+        traces.clear()
+        swipeComplete = false
+        pendingSpace = false
+        clearCandidates()
+    }
+
+    private fun clearCandidates() {
+        currentCandidates = emptyList()
+        completedCorrection = null
+        eligibleToLearn = null
+        observer.candidates(emptyList(), null)
+    }
+
+    private inline fun recognize(
+        operation: (WordRecognitionEngine) -> RecognitionResult,
+        result: (RecognitionResult?) -> Unit,
+    ) {
+        val engine = language?.let(cache::ready)
+        result(if (engine == null) null else runCatching { operation(engine) }.getOrNull())
+    }
+
+    fun batch(batch: TouchBatch) {
+        run {
+            reconcileComposition()
+            if (!policy.literal && batch.gesture && batch.traces.isNotEmpty()) {
+                prepareNextWord()
+                val input = (traces + batch.traces).distinctBy { it.tag }
+                recognize({ it.analyze(input) }) { result ->
+                    val choices = result?.candidates.orEmpty()
+                    if (choices.isNotEmpty()) {
+                        composing = choices.first().word
+                        composeText(composing)
+                        swipeComplete = true
+                        pendingSpace = true
+                        traces.clear()
+                        currentCandidates = choices
+                        observer.candidates(choices, null)
+                    } else {
+                        // A failed swipe never invents a dictionary word.
+                        batch.taps.filter { it.trace?.keys?.size == 1 }.forEach(::tap)
+                    }
+                }
+            } else {
+                batch.taps.forEach(::tap)
+            }
+        }
+    }
+
+    private fun tap(tap: KeyTap) {
+        val code = tap.key.spec.code
+        when (code) {
+            -5 -> delete()
+            -111 -> cursor(-1)
+            -112 -> cursor(1)
+            10 -> enter()
+            else -> {
+                if (code < 0 || !Character.isValidCodePoint(code)) return
+                val value = if (tap.capital) Character.toUpperCase(code) else code
+                val char = String(Character.toChars(value))
+                insert(char, tap.trace)
+            }
+        }
+    }
+
+    fun explicitText(value: String) {
+        run {
+            reconcileComposition()
+            if (policy.literal) commitText(value)
+            else {
+                prepareNextWord()
+                val geo = geometry
+                val lang = language
+                if (geo != null && lang != null && value.all { Character.isLetter(it) }) {
+                    value.forEachIndexed { i, char ->
+                        WordRecognitionEngine.typedTrace(
+                                android.os.SystemClock.uptimeMillis() + i,
+                                geo,
+                                char,
+                                lang.rules.mapping,
+                            )
+                            ?.let { traces.add(it) }
+                    }
+                    composing += value
+                    composeText(composing)
+                    clearCandidates()
+                } else {
+                    finishWord()
+                    commitText(value)
+                    pendingSpace = false
+                }
+            }
+        }
+    }
+
+    private fun insert(value: String, trace: GestureTrace?) {
+        val editor = connection() ?: return
+        if (policy.literal) {
+            commitText(value)
+            return
+        }
+        val wordPart =
+            value.length == 1 &&
+                (Character.isLetter(value[0]) ||
+                    (composing.isNotEmpty() && value[0] in language?.nonletters.orEmpty()) ||
+                    Character.getType(value[0]) == Character.NON_SPACING_MARK.toInt())
+        if (wordPart) {
+            prepareNextWord()
+            composing += value
+            if (trace != null) traces.add(trace)
+            else if (value.length == 1 && Character.isLetter(value[0])) {
+                val geo = geometry
+                val lang = language
+                if (geo != null && lang != null)
+                    WordRecognitionEngine.typedTrace(
+                            android.os.SystemClock.uptimeMillis(),
+                            geo,
+                            value[0],
+                            lang.rules.mapping,
+                        )
+                        ?.let(traces::add)
+            }
+            composeText(composing)
+            clearCandidates()
+        } else {
+            // Explicit spaces satisfy pending automatic spacing without duplication.
+            val typed = composing
+            val geo = geometry
+            val input = traces.toList()
+            if (
+                !swipeComplete &&
+                    geo != null &&
+                    input.isNotEmpty() &&
+                    (typed.length > 1 || typed == "i")
+            ) {
+                recognize({ it.correct(input, geo, typed) }) { result ->
+                    val choices = result?.candidates.orEmpty()
+                    if (
+                        autoCorrect &&
+                            choices.isNotEmpty() &&
+                            typed.none {
+                                Character.getType(it) == Character.NON_SPACING_MARK.toInt()
+                            }
+                    ) {
+                        composing = choices.first().word
+                        composeText(composing)
+                    }
+                    val committed = composing
+                    finishWord()
+                    commitDelimiter(value)
+                    currentCandidates = choices
+                    completedCorrection = CompletedCorrection(committed, value)
+                    eligibleToLearn =
+                        typed.takeIf {
+                            policy.learning && result != null && result.wordFound == null
+                        }
+                    observer.candidates(choices, eligibleToLearn)
+                }
+            } else {
+                finishWord()
+                commitDelimiter(value)
+            }
+        }
+    }
+
+    private fun prepareNextWord() {
+        if (swipeComplete) finishWord(keepSpace = true)
+        if (pendingSpace) {
+            commitText(" ")
+            pendingSpace = false
+        }
+    }
+
+    private fun finishWord(keepSpace: Boolean = false) {
+        if (composing.isNotEmpty()) connection()?.finishComposingText()
+        selection.finishComposition()
+        composing = ""
+        compositionNeedsRestore = false
+        reportedComposition = false
+        traces.clear()
+        swipeComplete = false
+        if (!keepSpace) pendingSpace = false
+        clearCandidates()
+    }
+
+    private fun commitDelimiter(value: String) {
+        val editor = connection() ?: return
+        val previous = editor.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        if (
+            value == " " &&
+                previous.length == 2 &&
+                previous.last() == ' ' &&
+                previous.first().isLetterOrDigit()
+        ) {
+            deleteBefore(1)
+            commitText(". ")
+            observer.autoCapitalize(autoCap && language?.capitalization == true)
+        } else {
+            commitText(value)
+            val sentence = value in listOf(".", "!", "?", "؟")
+            if (autoSpace && (sentence || value in listOf(",", ":", ";", "،", "؛")))
+                pendingSpace = true
+            if (sentence && autoCap && language?.capitalization == true)
+                observer.autoCapitalize(true)
+        }
+    }
+
+    fun choose(candidate: WordCandidate) {
+        run {
+            reconcileComposition(replaceCompleted = true)
+            if (policy.literal || candidate !in currentCandidates) return@run
+            val editor = connection() ?: return@run
+            if (swipeComplete) {
+                composing = candidate.word
+                composeText(composing)
+            } else {
+                val correction = completedCorrection ?: return@run
+                val previous = correction.text + correction.delimiter
+                // A selection change or an app rewrite invalidates the old range.
+                if (editor.getTextBeforeCursor(previous.length, 0)?.toString() != previous) {
+                    clearCandidates()
+                    return@run
+                }
+                editor.beginBatchEdit()
+                try {
+                    deleteBefore(previous.length)
+                    commitText(candidate.word + correction.delimiter)
+                } finally {
+                    editor.endBatchEdit()
+                }
+            }
+            clearCandidates()
+        }
+    }
+
+    fun saveTypedWord() {
+        run {
+            val word = eligibleToLearn ?: return@run
+            val lang = language ?: return@run
+            if (policy.learning && !policy.literal) cache.save(lang, word)
+            clearCandidates()
+        }
+    }
+
+    fun deleteKey() = run { delete() }
+
+    private fun delete() {
+        reconcileComposition(replaceCompleted = true)
+        val editor = connection() ?: return
+        pendingSpace = false
+        if (!policy.literal && composing.isNotEmpty()) {
+            val end = composing.offsetByCodePoints(composing.length, -1)
+            composing = composing.substring(0, end)
+            composeText(composing)
+            if (traces.isNotEmpty()) traces.removeAt(traces.lastIndex)
+            swipeComplete = false
+            clearCandidates()
+            if (composing.isEmpty()) {
+                editor.finishComposingText()
+                selection.finishComposition()
+            }
+        } else {
+            sendKey(KeyEvent.KEYCODE_DEL)
+        }
+    }
+
+    fun moveCursor(direction: Int) = run { cursor(direction) }
+
+    private fun cursor(direction: Int) {
+        finishWord()
+        sendKey(if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+    }
+
+    private fun enter() {
+        finishWord()
+        val action = editorOptions and EditorInfo.IME_MASK_ACTION
+        if (
+            action != EditorInfo.IME_ACTION_NONE &&
+                action != EditorInfo.IME_ACTION_UNSPECIFIED &&
+                editorOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0
+        ) {
+            if (connection()?.performEditorAction(action) == true) return
+        }
+        sendKey(KeyEvent.KEYCODE_ENTER)
+    }
+
+    private fun composeText(value: String) {
+        if (connection()?.setComposingText(value, 1) == true)
+            selection.replaceText(value.length, true)
+    }
+
+    private fun commitText(value: String) {
+        if (connection()?.commitText(value, 1) == true) selection.replaceText(value.length, false)
+    }
+
+    private fun deleteBefore(length: Int) {
+        if (connection()?.deleteSurroundingText(length, 0) == true) selection.deleteBefore(length)
+    }
+
+    private fun sendKey(code: Int) {
+        selection.acceptUnknownUpdate()
+        connection()?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        connection()?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    fun updateSelection(
+        oldStart: Int,
+        oldEnd: Int,
+        start: Int,
+        end: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        val external = selection.update(oldStart, oldEnd, start, end)
+        if (!external) {
+            // A valid cursor acknowledgement may report a missing composing span after restart.
+            if (
+                !policy.literal &&
+                    composing.isNotEmpty() &&
+                    selection.canResume(start, end) &&
+                    start >= 0
+            ) {
+                val hasRegion = candidatesStart >= 0 && candidatesEnd >= 0
+                if (reportedComposition && !hasRegion) compositionNeedsRestore = true
+                reportedComposition = hasRegion
+            }
+            return
+        }
+        if (!policy.literal && composing.isNotEmpty()) connection()?.finishComposingText()
+        clearLocal()
+    }
+
+    fun paste() = run {
+        finishWord()
+        selection.acceptUnknownUpdate()
+        connection()?.performContextMenuAction(android.R.id.paste)
+    }
+
+    fun copy() = run {
+        if (!policy.password) connection()?.performContextMenuAction(android.R.id.copy)
+    }
+}

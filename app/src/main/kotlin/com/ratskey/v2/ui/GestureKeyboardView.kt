@@ -1,0 +1,433 @@
+package com.ratskey.v2.ui
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import com.ratskey.engine.GestureTrace
+import com.ratskey.engine.MultiTouchSession
+import com.ratskey.v2.data.KeyboardTheme
+import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.layout.KeyboardLayout
+import com.ratskey.v2.layout.LayoutRepository
+import com.ratskey.v2.layout.PositionedKey
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+data class KeyTap(val key: PositionedKey, val capital: Boolean, val trace: GestureTrace?)
+
+data class TouchBatch(val taps: List<KeyTap>, val traces: List<GestureTrace>, val gesture: Boolean)
+
+/** Custom canvas view; no dependency on the deprecated Android Keyboard or KeyboardView. */
+class GestureKeyboardView(
+    context: Context,
+    private val layouts: LayoutRepository,
+    private val events: Events,
+) : View(context) {
+    interface Events {
+        fun capital(): Boolean
+
+        fun canRecognize(): Boolean
+
+        fun onBatch(batch: TouchBatch)
+
+        fun onModifier(code: Int)
+
+        fun onLongPress(key: PositionedKey, capital: Boolean): Boolean
+
+        fun onCursorStep(direction: Int)
+    }
+
+    private data class Pointer(
+        var key: PositionedKey,
+        val x: Float,
+        val y: Float,
+        val capital: Boolean,
+        val tracked: Boolean,
+        val modifier: Boolean,
+        val trail: Path,
+        val color: Int,
+        var highlighted: PositionedKey = key,
+        var consumed: Boolean = false,
+        var cursor: Boolean = false,
+        var lastX: Float = x,
+        var hold: Runnable? = null,
+    )
+
+    private val session = MultiTouchSession()
+    private val active = LinkedHashMap<Int, Pointer>()
+    private val taps = mutableListOf<KeyTap>()
+
+    private data class FinishedTrail(val path: Path, val color: Int)
+
+    private val finishedTrails = mutableListOf<FinishedTrail>()
+    private var trailIndex = 0
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val density = resources.displayMetrics.density
+    var theme: KeyboardTheme = ThemeStore(context).active()
+        set(value) {
+            if (field == value) return
+            field = value
+            rebuildVisuals()
+            invalidate()
+        }
+
+    private var displayName = "kbd_qwerty"
+    private var alphaName = "kbd_qwerty_alpha"
+    private var rowHeight = (55 * density).roundToInt()
+    private var display: KeyboardLayout? = null
+    private var alpha: KeyboardLayout? = null
+    private var builtWidth = -1
+    private var builtHeight = -1
+    private var builtDisplay = ""
+    private var builtAlpha = ""
+
+    private data class VisualKey(val key: PositionedKey, val rect: RectF, val shader: Shader?)
+
+    private var visualKeys: List<VisualKey> = emptyList()
+
+    init {
+        contentDescription = "RatsKey gesture keyboard"
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    val recognitionGeometry
+        get() = alpha?.geometry
+
+    fun showLayout(displayName: String, alphaName: String) {
+        if (this.displayName == displayName && this.alphaName == alphaName && display != null) {
+            invalidate()
+            return
+        }
+        resetTouches()
+        this.displayName = displayName
+        this.alphaName = alphaName
+        rebuild(width)
+        requestLayout()
+        invalidate()
+    }
+
+    private fun rebuild(width: Int) {
+        if (width <= 0) return
+        val metrics = resources.displayMetrics
+        val dpi = (metrics.xdpi + metrics.ydpi) / 2f
+        val portrait =
+            resources.configuration.orientation !=
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val minHeight = ((if (portrait) 1.45f else 1.14f) * dpi / 4).toInt()
+        val maxHeight = (metrics.heightPixels * (if (portrait) 0.45f else 0.53f) / 4).toInt()
+        rowHeight = minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
+        if (
+            builtWidth == width &&
+                builtHeight == rowHeight &&
+                builtDisplay == displayName &&
+                builtAlpha == alphaName
+        )
+            return
+        if (display != null && (builtWidth != width || builtHeight != rowHeight)) resetTouches()
+        display = layouts.build(displayName, width, rowHeight)
+        alpha = layouts.build(alphaName, width, rowHeight)
+        builtWidth = width
+        builtHeight = rowHeight
+        builtDisplay = displayName
+        builtAlpha = alphaName
+        rebuildVisuals()
+    }
+
+    private fun rebuildVisuals() {
+        val gap = density * 2
+        visualKeys =
+            display?.keys.orEmpty().map { key ->
+                val g = key.geometry
+                val rect = RectF(g.x + gap, g.y + gap, g.x + g.width - gap, g.y + g.height - gap)
+                val fill =
+                    if (key.spec.code < 0 || key.spec.code == 10) theme.function else theme.key
+                val shader =
+                    if (theme.gradient == "Solid") null
+                    else {
+                        val endX = if (theme.gradient == "Horizontal") rect.right else rect.left
+                        val endY = if (theme.gradient == "Vertical") rect.bottom else rect.top
+                        if (endX == rect.left && endY == rect.top) null
+                        else
+                            LinearGradient(
+                                rect.left,
+                                rect.top,
+                                endX,
+                                endY,
+                                fill,
+                                theme.gradientEnd,
+                                Shader.TileMode.CLAMP,
+                            )
+                    }
+                VisualKey(key, rect, shader)
+            }
+    }
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val w = MeasureSpec.getSize(widthSpec)
+        rebuild(w)
+        setMeasuredDimension(w, rowHeight * layouts.rowCount(displayName))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        rebuild(w)
+    }
+
+    private fun label(key: PositionedKey): String {
+        val code = key.spec.code
+        return when (code) {
+            -1 -> if (events.capital()) "⇪" else "⇧"
+            -2 -> key.spec.label.ifEmpty { "123" }
+            -5 -> "⌫"
+            -120 -> "◉"
+            -200 -> "🎙"
+            32 -> "space"
+            10 -> "↵"
+            else ->
+                key.spec.label
+                    .ifEmpty { if (code >= 0) String(Character.toChars(code)) else "" }
+                    .let {
+                        if (events.capital() && code >= 0 && Character.isLetter(code))
+                            it.uppercase()
+                        else it
+                    }
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(theme.deck)
+        for (visual in visualKeys) {
+            val key = visual.key
+            val g = key.geometry
+            val pressed = active.values.any { it.highlighted == key && !it.consumed }
+            paint.color =
+                when {
+                    pressed -> theme.accent
+                    key.spec.code < 0 || key.spec.code == 10 -> theme.function
+                    else -> theme.key
+                }
+            paint.style = Paint.Style.FILL
+            val rect = visual.rect
+            paint.shader = if (pressed) null else visual.shader
+            canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+            paint.shader = null
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = density * .7f
+            paint.color = theme.border
+            canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = theme.text
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize =
+                minOf(g.height * .44f, if (key.spec.code == 32) 14 * density else 21 * density)
+            canvas.drawText(
+                label(key),
+                rect.centerX(),
+                rect.centerY() - (paint.ascent() + paint.descent()) / 2,
+                paint,
+            )
+        }
+        if (events.canRecognize()) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2 * density
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeJoin = Paint.Join.ROUND
+            for (trail in finishedTrails) {
+                paint.color = trail.color
+                canvas.drawPath(trail.path, paint)
+            }
+            for (pointer in active.values) {
+                if (pointer.tracked && !pointer.consumed) {
+                    paint.color = pointer.color
+                    canvas.drawPath(pointer.trail, paint)
+                }
+            }
+            paint.style = Paint.Style.FILL
+        }
+    }
+
+    private fun begin(event: MotionEvent, index: Int) {
+        val keyboard = display ?: return
+        val id = event.getPointerId(index)
+        val x = event.getX(index)
+        val y = event.getY(index)
+        val key = keyboard.hit(x, y)
+        val modifier = key.spec.modifier
+        val capital = events.capital()
+        val tracked =
+            !modifier &&
+                events.canRecognize() &&
+                key.spec.code >= 0 &&
+                Character.isLetter(key.spec.code)
+        val color = if (trailIndex++ % 2 == 0) Color.rgb(65, 211, 226) else Color.rgb(191, 140, 255)
+        val pointer =
+            Pointer(key, x, y, capital, tracked, modifier, Path().apply { moveTo(x, y) }, color)
+        active[id] = pointer
+        if (tracked) alpha?.geometry?.let { session.begin(id, event.eventTime, x, y, it, capital) }
+        if (modifier && key.spec.code == -1) {
+            pointer.consumed = true
+            events.onModifier(key.spec.code)
+        }
+        val hold = Runnable {
+            if (active[id] !== pointer || active.size != 1) return@Runnable
+            if (key.spec.code == 32) {
+                pointer.consumed = true
+                pointer.cursor = true
+                session.discard(id)
+            } else if (events.onLongPress(key, capital)) {
+                pointer.consumed = true
+                session.discard(id)
+            }
+            invalidate()
+        }
+        pointer.hold = hold
+        postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
+        if (active.size > 1) active.values.forEach { it.hold?.let { r -> removeCallbacks(r) } }
+    }
+
+    private fun samples(event: MotionEvent) {
+        for (index in 0 until event.pointerCount) {
+            val id = event.getPointerId(index)
+            val pointer = active[id] ?: continue
+            for (h in 0 until event.historySize) {
+                sample(
+                    id,
+                    pointer,
+                    event.getHistoricalX(index, h),
+                    event.getHistoricalY(index, h),
+                    event.getHistoricalEventTime(h),
+                    false,
+                )
+            }
+            sample(
+                id,
+                pointer,
+                event.getX(index),
+                event.getY(index),
+                event.eventTime,
+                event.historySize == 0,
+            )
+            if (pointer.tracked && !pointer.consumed)
+                display?.let { pointer.highlighted = it.hit(event.getX(index), event.getY(index)) }
+        }
+    }
+
+    private fun sample(
+        id: Int,
+        pointer: Pointer,
+        x: Float,
+        y: Float,
+        time: Long,
+        unbatched: Boolean,
+    ) {
+        if (hypot(x - pointer.x, y - pointer.y) > ViewConfiguration.get(context).scaledTouchSlop) {
+            pointer.hold?.let { removeCallbacks(it) }
+        }
+        if (pointer.cursor) {
+            val steps = ((x - pointer.lastX) / (12 * density)).toInt()
+            repeat(kotlin.math.abs(steps)) { events.onCursorStep(if (steps < 0) -1 else 1) }
+            pointer.lastX += steps * 12 * density
+        } else if (pointer.tracked && !pointer.consumed) {
+            val recognition = alpha?.geometry
+            val shown = display
+            val split =
+                if (unbatched && recognition != null && shown != null)
+                    session.splitDiscontinuity(
+                        id,
+                        x,
+                        y,
+                        time,
+                        recognition,
+                        events.capital(),
+                        shown.keys.first().geometry.height * 2f,
+                    )
+                else null
+            if (split != null && shown != null) {
+                val last = shown.geometry.hit(split.path.last())
+                val key = shown.keys.first { it.geometry === last }
+                taps.add(KeyTap(key, pointer.capital, split))
+                pointer.key = shown.hit(x, y)
+                pointer.trail.moveTo(x, y)
+            } else {
+                session.sample(id, x, y, time)
+                pointer.trail.lineTo(x, y)
+            }
+        }
+    }
+
+    private fun end(event: MotionEvent, index: Int) {
+        val id = event.getPointerId(index)
+        val pointer = active.remove(id) ?: return
+        pointer.hold?.let { removeCallbacks(it) }
+        val x = event.getX(index)
+        val y = event.getY(index)
+        val trace =
+            if (pointer.tracked && !pointer.consumed)
+                session.end(id, x, y, event.eventTime, events.capital())
+            else null
+        if (!pointer.consumed && trace != null && trace.keys.size > 1) {
+            finishedTrails.add(FinishedTrail(pointer.trail, pointer.color))
+        }
+        if (!pointer.consumed) {
+            val tap = KeyTap(pointer.key, pointer.capital, trace)
+            // Deliver ordinary taps on their own release, not the last pointer's release.
+            // A later swipe can still combine the already-composed trace with its other traces.
+            if (
+                active.isNotEmpty() &&
+                    !pointer.modifier &&
+                    (trace == null || session.canEmitTap(trace))
+            ) {
+                events.onBatch(TouchBatch(listOf(tap), emptyList(), false))
+            } else taps.add(tap)
+        }
+        if (active.isEmpty()) {
+            val traces = session.finishBatch()
+            val batch = TouchBatch(taps.toList(), traces, MultiTouchSession.isGesture(traces))
+            taps.clear()
+            if (batch.taps.isNotEmpty() || batch.gesture) events.onBatch(batch)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetTouches()
+                begin(event, event.actionIndex)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                samples(event)
+                begin(event, event.actionIndex)
+            }
+            MotionEvent.ACTION_MOVE -> samples(event)
+            MotionEvent.ACTION_POINTER_UP,
+            MotionEvent.ACTION_UP -> {
+                samples(event)
+                end(event, event.actionIndex)
+            }
+            MotionEvent.ACTION_CANCEL -> resetTouches()
+        }
+        invalidate()
+        return true
+    }
+
+    fun resetTouches() {
+        active.values.forEach { it.hold?.let { r -> removeCallbacks(r) } }
+        active.clear()
+        taps.clear()
+        finishedTrails.clear()
+        trailIndex = 0
+        session.reset()
+    }
+
+    override fun onDetachedFromWindow() {
+        resetTouches()
+        super.onDetachedFromWindow()
+    }
+}

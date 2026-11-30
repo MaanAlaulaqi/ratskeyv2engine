@@ -1,0 +1,101 @@
+package com.ratskey.v2.ime
+
+/** Optimistic editor offsets plus bounded history of our own asynchronous text updates. */
+internal class SelectionState {
+    private var start = 0
+    private var end = 0
+    private var composingStart: Int? = null
+    private val expected = ArrayDeque<Int>()
+    private val recent = ArrayDeque<Int>()
+    private var unknownUpdate = false
+
+    val cursorEnd
+        get() = end
+
+    val compositionOrigin
+        get() = composingStart
+
+    fun reset(start: Int, end: Int) {
+        this.start = start.coerceAtLeast(0)
+        this.end = end.coerceAtLeast(0)
+        composingStart = null
+        expected.clear()
+        recent.clear()
+        unknownUpdate = false
+    }
+
+    /** A restart can resume only the same collapsed cursor position (or unknown offsets). */
+    fun canResume(newStart: Int, newEnd: Int): Boolean =
+        (newStart < 0 && newEnd < 0) || (newStart == newEnd && newEnd == end && start == end)
+
+    fun restoreComposition(cursor: Int, length: Int) {
+        start = cursor
+        end = cursor
+        composingStart = (cursor - length).coerceAtLeast(0)
+        remember(cursor)
+        expected.clear()
+        unknownUpdate = false
+    }
+
+    fun replaceText(length: Int, composing: Boolean) {
+        val origin = composingStart ?: minOf(start, end)
+        composingStart = if (composing) origin else null
+        expect(origin + length)
+    }
+
+    fun finishComposition() {
+        composingStart = null
+    }
+
+    fun deleteBefore(length: Int) {
+        composingStart = null
+        expect((minOf(start, end) - length).coerceAtLeast(0))
+    }
+
+    fun acceptUnknownUpdate() {
+        composingStart = null
+        unknownUpdate = true
+    }
+
+    private fun remember(position: Int) {
+        recent.addLast(position)
+        if (recent.size > 32) recent.removeFirst()
+    }
+
+    private fun expect(position: Int) {
+        start = position
+        end = position
+        expected.addLast(position)
+        remember(position)
+        if (expected.size > 32) expected.removeFirst()
+    }
+
+    fun update(newStart: Int, newEnd: Int): Boolean = update(start, end, newStart, newEnd)
+
+    /** Ignore acknowledgements and delayed duplicates, but not genuine external selection moves. */
+    fun update(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int): Boolean {
+        if (newStart < 0 || newEnd < 0) return false
+        if (newStart == newEnd) {
+            val match = expected.indexOfLast { it == newEnd }
+            if (match >= 0) {
+                repeat(match + 1) { expected.removeFirst() }
+                if (expected.isEmpty()) {
+                    start = newStart
+                    end = newEnd
+                }
+                return false
+            }
+        }
+        if (newStart == start && newEnd == end) return false
+        // The host can coalesce updates or deliver an earlier callback after newer text is visible.
+        // A move whose old selection is the current cursor is instead a real user action.
+        if (newStart == newEnd && newEnd in recent && (oldStart != start || oldEnd != end))
+            return false
+        if (unknownUpdate) {
+            reset(newStart, newEnd)
+            return false
+        }
+        reset(newStart, newEnd)
+        return true
+    }
+}

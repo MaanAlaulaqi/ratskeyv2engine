@@ -1,0 +1,41 @@
+RatsKey Arabic word list
+
+The generated Arabic dictionary (res/raw/ar_frequency.dic) is available under
+Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+The two source licenses are included beside this notice.
+
+Hermit Dave and contributors, FrequencyWords, Arabic OpenSubtitles 2018
+frequency list, CC BY-SA 4.0. The 50,000 most frequent tokens were counted
+from the OPUS OpenSubtitles2018 corpus. Subtitle language includes colloquial
+usage, names and spelling variants.
+https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6
+https://opus.nlpl.eu/OpenSubtitles/corpus/version/OpenSubtitles
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Luraty language-packs contributors, Arabic frequency list, CC BY 4.0.
+The 10,000 ranked Modern Standard Arabic lemmas use Leipzig Corpora Collection
+Arabic 2020 and 2022 newswire frequency counts and Wikidata Lexemes (CC0).
+Leipzig Corpora Collection, Universität Leipzig. D. Goldhahn, T. Eckart and
+U. Quasthoff, Building Large Monolingual Dictionaries at the Leipzig Corpora
+Collection: From 100 to 200 Languages, LREC 2012.
+https://github.com/Luraty/language-packs/tree/484cbaa9f9000b6948ab0d7c6b29a65918cd3b86/languages/ar
+https://wortschatz.uni-leipzig.de/
+https://www.wikidata.org/wiki/Wikidata:Lexicographical_data
+https://creativecommons.org/licenses/by/4.0/
+
+Changes made for RatsKey: Unicode compatibility normalization, removal
+of vowel marks and tatweel, filtering to the supported Arabic letters and
+matcher length, merging duplicate spellings, then equal-weight reciprocal-rank
+fusion of the two lists. Recorded words retain their hamza, ta marbuta and
+final alif maqsura spellings. Candidate order reflects both corpora. The result
+has 48,060 words and 308,417 characters including LF separators. This is a
+frequency dictionary, so source typos and regional forms can appear.
+
+Rebuild from the project root with Python 3:
+    python3 tools/build_arabic_dictionary.py
+
+Passing --check verifies the shipped file and keyboard XML dimensions.
+For an offline rebuild, pass --source-dir DIRECTORY containing ar_50k.txt and
+frequency.txt from the pinned URLs in the script. The script verifies the SHA-256
+of each input. The shipped dictionary's SHA-256 is
+53b009d8c25951abcf51c25aa9ca65082e3ea25626a2f76edd6aa6bd0b3864a7.
