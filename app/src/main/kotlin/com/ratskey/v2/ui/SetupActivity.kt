@@ -144,8 +144,6 @@ class SetupActivity : Activity() {
                     override fun onModifier(code: Int) {}
 
                     override fun onLongPress(key: PositionedKey, capital: Boolean) = false
-
-                    override fun onCursorStep(direction: Int) {}
                 },
             )
         panel.addView(preview, LinearLayout.LayoutParams(-1, -2))

@@ -50,7 +50,11 @@ class GestureKeyboardView(
 
         fun onDeleteWord(bothSides: Boolean) {}
 
-        fun onCursorStep(direction: Int)
+        fun onTrackpadStart(): Boolean = false
+
+        fun onTrackpadMove(dx: Float, dy: Float): Boolean = false
+
+        fun onTrackpadEnd() {}
     }
 
     private data class Pointer(
@@ -66,6 +70,7 @@ class GestureKeyboardView(
         var consumed: Boolean = false,
         var cursor: Boolean = false,
         var lastX: Float = x,
+        var lastY: Float = y,
         var hold: Runnable? = null,
         var shortcutEligible: Boolean = true,
         var punctuationPreview: Boolean = false,
@@ -75,6 +80,8 @@ class GestureKeyboardView(
     private val session = MultiTouchSession()
     private val active = LinkedHashMap<Int, Pointer>()
     private val taps = mutableListOf<KeyTap>()
+    val isTrackpadActive: Boolean
+        get() = active.values.any { it.cursor }
 
     private data class FinishedTrail(val path: Path, val color: Int)
 
@@ -214,6 +221,29 @@ class GestureKeyboardView(
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.deck)
+        if (isTrackpadActive) {
+            paint.style = Paint.Style.FILL
+            paint.color = theme.function
+            canvas.drawRoundRect(
+                4 * density,
+                4 * density,
+                width - 4 * density,
+                height - 4 * density,
+                12 * density,
+                12 * density,
+                paint,
+            )
+            paint.color = theme.text
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = 16 * density
+            canvas.drawText(
+                "Cursor control",
+                width / 2f,
+                height / 2f - (paint.ascent() + paint.descent()) / 2,
+                paint,
+            )
+            return
+        }
         for (visual in visualKeys) {
             val key = visual.key
             val g = key.geometry
@@ -296,6 +326,7 @@ class GestureKeyboardView(
     }
 
     private fun begin(event: MotionEvent, index: Int) {
+        if (isTrackpadActive) return
         val keyboard = display ?: return
         val id = event.getPointerId(index)
         val x = event.getX(index)
@@ -326,7 +357,7 @@ class GestureKeyboardView(
                 events.onDeleteWord(false)
             } else if (key.spec.code == 32) {
                 pointer.consumed = true
-                pointer.cursor = true
+                pointer.cursor = events.onTrackpadStart()
                 session.discard(id)
             } else if (events.onLongPress(key, capital)) {
                 pointer.consumed = true
@@ -382,6 +413,10 @@ class GestureKeyboardView(
         if (hypot(x - pointer.x, y - pointer.y) > ViewConfiguration.get(context).scaledTouchSlop) {
             pointer.hold?.let { removeCallbacks(it) }
         }
+        if (!pointer.cursor) {
+            pointer.lastX = x
+            pointer.lastY = y
+        }
         if (pointer.punctuationPreview) {
             pointer.punctuation =
                 EditingGestures.punctuation(
@@ -391,9 +426,11 @@ class GestureKeyboardView(
                 )
         }
         if (pointer.cursor) {
-            val steps = ((x - pointer.lastX) / (12 * density)).toInt()
-            repeat(kotlin.math.abs(steps)) { events.onCursorStep(if (steps < 0) -1 else 1) }
-            pointer.lastX += steps * 12 * density
+            if (events.onTrackpadMove(x - pointer.lastX, y - pointer.lastY)) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            }
+            pointer.lastX = x
+            pointer.lastY = y
         } else if (pointer.tracked && !pointer.consumed) {
             val recognition = alpha?.geometry
             val shown = display
@@ -425,6 +462,7 @@ class GestureKeyboardView(
     private fun end(event: MotionEvent, index: Int) {
         val id = event.getPointerId(index)
         val pointer = active.remove(id) ?: return
+        if (pointer.cursor) events.onTrackpadEnd()
         pointer.hold?.let { removeCallbacks(it) }
         val x = event.getX(index)
         val y = event.getY(index)
@@ -497,6 +535,7 @@ class GestureKeyboardView(
     }
 
     fun resetTouches() {
+        if (isTrackpadActive) events.onTrackpadEnd()
         active.values.forEach { it.hold?.let { r -> removeCallbacks(r) } }
         active.clear()
         taps.clear()

@@ -1,7 +1,6 @@
-RatsKey V2 Engine 0.1.3 — editing gestures
-Automated unit tests: 23 passed, zero failures/errors/skips.
-Android 15 emulator: 21 checks passed. Recognition core unchanged; parity tests retained.
-APK build: successful.
+RatsKey V2 Engine 0.1.4 — cursor trackpad
+26 unit tests passed; 26 Android 15 emulator checks passed. APK build successful.
+Spatial TextBoundsInfo availability observed during the emulator trackpad gestures.
 
 PASS immediate overlapping tap before final pointer release
 PASS overlapping taps are not duplicated
@@ -23,8 +22,14 @@ PASS Backspace swipe deletes both sides of cursor
 PASS held period selects comma, apostrophe, question, quote and exclamation
 PASS quick period flick without hold
 PASS stationary period hold inserts one period
+PASS trackpad clamps and reverses without navigating UI focus
+PASS trackpad moves between lines without modifying text
+PASS stationary space hold does not insert whitespace
+PASS typing resumes at trackpad drop position
+PASS trackpad preserves emoji grapheme boundaries
 PASS enlarged emoji and Unicode picker controls
 
-APK SHA-256: a7e5b0ab72a47b6264945bb88743560f8c17056d55092e3e62037b544869ae5b
+APK SHA-256: 9fbbb2ef0cb150bb010c8add91afaf7c30502902bee090e74ad05c6c2aa26852
 
-Physical-device gesture ergonomics remain to be confirmed. Original RatsKey repository unchanged.
+Older Android compatibility path is unit-tested for movement and grapheme boundaries; no older-API device run. Spatial navigation is limited to available visible bounds; fallback follows explicit newline positions, not visual soft wraps. Physical app behavior, haptic feel and speed remain unverified.
+Original RatsKey repository untouched; two-finger recognition core unchanged.

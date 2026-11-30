@@ -28,6 +28,12 @@ class TypingSession(
     }
 
     private val selection = SelectionState()
+    private val trackpad =
+        CursorTrackpad(connection) { position ->
+            val accepted = connection()?.setSelection(position, position) == true
+            if (accepted) selection.expectCursor(position)
+            accepted
+        }
     private var composing = ""
     private var compositionNeedsRestore = false
     private var reportedComposition = false
@@ -57,6 +63,7 @@ class TypingSession(
     var autoCap = true
 
     fun begin(info: EditorInfo, language: Language) {
+        trackpad.end()
         clearLocal()
         selection.reset(info.initialSelStart, info.initialSelEnd)
         policy = EditorPolicy.from(info)
@@ -70,6 +77,7 @@ class TypingSession(
 
     /** Resume only a verified normal editor; never carry state across password boundaries. */
     fun resume(info: EditorInfo, language: Language): Boolean {
+        trackpad.end()
         val next = EditorPolicy.from(info)
         if (
             policy.literal ||
@@ -115,6 +123,7 @@ class TypingSession(
     }
 
     fun end() {
+        trackpad.end()
         clearLocal()
         identity = null
     }
@@ -422,7 +431,17 @@ class TypingSession(
         }
     }
 
-    fun moveCursor(direction: Int) = run { cursor(direction) }
+    fun beginTrackpad(): Boolean {
+        if (policy.password) return false
+        finishWord()
+        return trackpad.begin()
+    }
+
+    fun moveTrackpad(dx: Float, dy: Float, density: Float) = trackpad.move(dx, dy, density)
+
+    fun endTrackpad() = trackpad.end()
+
+    fun cursorAnchor(info: android.view.inputmethod.CursorAnchorInfo) = trackpad.anchor(info)
 
     private fun cursor(direction: Int) {
         finishWord()
@@ -484,6 +503,7 @@ class TypingSession(
             }
             return
         }
+        trackpad.end()
         if (!policy.literal && composing.isNotEmpty()) connection()?.finishComposingText()
         clearLocal()
     }

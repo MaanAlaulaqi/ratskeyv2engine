@@ -468,6 +468,102 @@ class SwipeInstrumentation : Instrumentation() {
             flick(46, 0f, 0f, hold = true)
             await("stationary period hold") { text(normal) == "hello." }
             report.appendLine("PASS stationary period hold inserts one period")
+            fun caret(): Int {
+                var position = -1
+                runOnMainSync { position = normal.selectionEnd }
+                return position
+            }
+            // Overshoot both boundaries while holding the same finger, then reverse.
+            setEditor("abc")
+            val pad = functionPoint(32)
+            val padDown = SystemClock.uptimeMillis()
+            inject(padDown, padDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
+            SystemClock.sleep(900)
+            screenshot("trackpad")
+            fun dragTo(x: Float, y: Float) {
+                inject(
+                    padDown,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_MOVE,
+                    listOf(0 to (x to y)),
+                )
+                SystemClock.sleep(150)
+            }
+            dragTo(30f, pad.second)
+            await("trackpad clamps at start") { caret() == 0 }
+            dragTo(150f, pad.second)
+            await("trackpad reverses at start") { caret() > 0 }
+            dragTo(both.right - 15f, pad.second)
+            try {
+                await("trackpad clamps at end") { caret() == 3 }
+            } catch (error: Throwable) {
+                report.appendLine("Trackpad actual caret: ${caret()}")
+                throw error
+            }
+            inject(
+                padDown,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP,
+                listOf(0 to (both.right - 15f to pad.second)),
+            )
+            var focused = false
+            runOnMainSync { focused = normal.hasFocus() }
+            check(focused && text(normal) == "abc") { "Trackpad changed text or focus" }
+            report.appendLine("PASS trackpad clamps and reverses without navigating UI focus")
+            setEditor("abcd\nwxyz\n1234", 12)
+            val verticalPadDown = SystemClock.uptimeMillis()
+            inject(verticalPadDown, verticalPadDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
+            SystemClock.sleep(900)
+            val upper = pad.first to (pad.second - both.height() * .65f)
+            inject(
+                verticalPadDown,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_MOVE,
+                listOf(0 to upper),
+            )
+            await("trackpad moves vertically between lines") { caret() in 0..9 }
+            inject(
+                verticalPadDown,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP,
+                listOf(0 to upper),
+            )
+            check(text(normal) == "abcd\nwxyz\n1234")
+            report.appendLine("PASS trackpad moves between lines without modifying text")
+            setEditor("abc", 1)
+            flick(32, 0f, 0f, hold = true)
+            check(caret() == 1 && text(normal) == "abc")
+            report.appendLine("PASS stationary space hold does not insert whitespace")
+            tap(pair('d').first, pair('d').second)
+            await("typing resumes at dropped cursor") { text(normal) == "adbc" }
+            report.appendLine("PASS typing resumes at trackpad drop position")
+            val graphemeText = "a👩‍💻b"
+            setEditor(graphemeText)
+            val unicodeDown = SystemClock.uptimeMillis()
+            inject(unicodeDown, unicodeDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
+            SystemClock.sleep(900)
+            for (i in 1..12) {
+                val pos = (pad.first - i * 25f) to pad.second
+                inject(
+                    unicodeDown,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_MOVE,
+                    listOf(0 to pos),
+                )
+                SystemClock.sleep(50)
+                check(caret() in setOf(0, 1, graphemeText.length - 1, graphemeText.length)) {
+                    "Trackpad split a grapheme"
+                }
+            }
+            inject(
+                unicodeDown,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP,
+                listOf(0 to ((pad.first - 300f) to pad.second)),
+            )
+            check(caret() == 0 && text(normal) == graphemeText)
+            report.appendLine("PASS trackpad preserves emoji grapheme boundaries")
+
             setEditor("")
             await("readable emoji toolbar button") {
                 findCandidate("☺ Emoji")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
