@@ -108,6 +108,19 @@ multiple fingers overlap, keeping the word-recognition engine unchanged.
 
 [Emulator punctuation preview](docs/punctuation-preview-0.1.3.png).
 
+## Spacebar trackpad (0.1.4)
+
+Hold space to activate cursor control, then drag over the keyboard surface and release.
+The IME updates the editor's selection directly, rather than sending DPAD events. On
+Android 14+ compatible editors, cursor coordinates and visible text bounds enable spatial
+navigation across rendered lines. Otherwise a bounded, grapheme-aware text snapshot supports
+horizontal and explicit-newline vertical movement. No DPAD fallback; unsupported editors
+stay in place. Password fields do not activate trackpad text snapshots. Ordinary space taps
+remain unchanged. Movement uses system haptic feedback; physical device feel is unverified.
+The snapshot and visible bounds limit navigation in very long/scrolled fields.
+
+[Trackpad screenshot](docs/trackpad-0.1.4.png).
+
 ## Verification
 
 See [docs/PARITY.md](docs/PARITY.md) for how the original Java reference is used in test scope

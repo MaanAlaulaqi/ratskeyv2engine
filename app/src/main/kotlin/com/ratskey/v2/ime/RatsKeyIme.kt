@@ -92,6 +92,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        if (::keyboard.isInitialized && keyboard.isTrackpadActive) keyboard.resetTouches()
         val nextPolicy = EditorPolicy.from(attribute)
         session.autoCorrect = prefs.getBoolean("auto_correct", true)
         session.autoSpace = prefs.getBoolean("auto_space", false)
@@ -130,7 +131,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onFinishInputView(finishingInput: Boolean) {
         dismissPopup()
         closePicker()
-        if (finishingInput && ::keyboard.isInitialized) keyboard.resetTouches()
+        session.endTrackpad()
+        if (::keyboard.isInitialized && (finishingInput || keyboard.isTrackpadActive))
+            keyboard.resetTouches()
         super.onFinishInputView(finishingInput)
     }
 
@@ -295,7 +298,19 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onDeleteWord(bothSides: Boolean) = session.deleteWord(bothSides)
 
-    override fun onCursorStep(direction: Int) = session.moveCursor(direction)
+    override fun onTrackpadStart() = session.beginTrackpad()
+
+    override fun onTrackpadMove(dx: Float, dy: Float) =
+        session.moveTrackpad(dx, dy, resources.displayMetrics.density)
+
+    override fun onTrackpadEnd() = session.endTrackpad()
+
+    override fun onUpdateCursorAnchorInfo(
+        cursorAnchorInfo: android.view.inputmethod.CursorAnchorInfo
+    ) {
+        super.onUpdateCursorAnchorInfo(cursorAnchorInfo)
+        session.cursorAnchor(cursorAnchorInfo)
+    }
 
     override fun onLongPress(key: PositionedKey, capital: Boolean): Boolean {
         return when (key.spec.code) {

@@ -43,6 +43,11 @@ internal class SelectionState {
         expect(origin + length)
     }
 
+    fun expectCursor(position: Int) {
+        composingStart = null
+        expect(position)
+    }
+
     fun finishComposition() {
         composingStart = null
     }
