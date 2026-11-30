@@ -279,6 +279,22 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
     }
 
+    override fun editingGesturesEnabled() = !editorPolicy.literal && symbols == 0
+
+    override fun punctuationLabel(value: Char): Char =
+        if (language.code == "ar")
+            when (value) {
+                ',' -> '،'
+                '?' -> '؟'
+                ';' -> '؛'
+                else -> value
+            }
+        else value
+
+    override fun onPunctuation(value: Char) = session.punctuation(punctuationLabel(value))
+
+    override fun onDeleteWord(bothSides: Boolean) = session.deleteWord(bothSides)
+
     override fun onCursorStep(direction: Int) = session.moveCursor(direction)
 
     override fun onLongPress(key: PositionedKey, capital: Boolean): Boolean {

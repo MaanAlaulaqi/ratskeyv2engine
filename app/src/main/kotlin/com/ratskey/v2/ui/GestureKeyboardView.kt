@@ -42,6 +42,14 @@ class GestureKeyboardView(
 
         fun onLongPress(key: PositionedKey, capital: Boolean): Boolean
 
+        fun editingGesturesEnabled(): Boolean = false
+
+        fun punctuationLabel(value: Char): Char = value
+
+        fun onPunctuation(value: Char) {}
+
+        fun onDeleteWord(bothSides: Boolean) {}
+
         fun onCursorStep(direction: Int)
     }
 
@@ -59,6 +67,9 @@ class GestureKeyboardView(
         var cursor: Boolean = false,
         var lastX: Float = x,
         var hold: Runnable? = null,
+        var shortcutEligible: Boolean = true,
+        var punctuationPreview: Boolean = false,
+        var punctuation: Char = '.',
     )
 
     private val session = MultiTouchSession()
@@ -251,6 +262,37 @@ class GestureKeyboardView(
             }
             paint.style = Paint.Style.FILL
         }
+        active.values.firstOrNull { it.punctuationPreview }?.let { drawPunctuation(canvas, it) }
+    }
+
+    private fun drawPunctuation(canvas: Canvas, pointer: Pointer) {
+        val radius = minOf(62 * density, width / 4f, height / 3f)
+        val cell = radius * .32f
+        val cx = pointer.x.coerceIn(radius + cell, width - radius - cell)
+        val cy = pointer.y.coerceIn(radius + cell, height - cell)
+        val labels = listOf(',', '\'', '?', '"', '!', '.')
+        labels.forEachIndexed { i, value ->
+            val angle = Math.PI + i * Math.PI / 4
+            val x = if (i == 5) cx else cx + radius * kotlin.math.cos(angle).toFloat()
+            val y = if (i == 5) cy else cy + radius * kotlin.math.sin(angle).toFloat()
+            paint.style = Paint.Style.FILL
+            paint.color = if (value == pointer.punctuation) theme.accent else theme.function
+            canvas.drawCircle(x, y, cell, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = density
+            paint.color = theme.border
+            canvas.drawCircle(x, y, cell, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = theme.text
+            paint.textAlign = Paint.Align.CENTER
+            paint.textSize = cell * 1.5f
+            canvas.drawText(
+                events.punctuationLabel(value).toString(),
+                x,
+                y - (paint.ascent() + paint.descent()) / 2,
+                paint,
+            )
+        }
     }
 
     private fun begin(event: MotionEvent, index: Int) {
@@ -277,7 +319,12 @@ class GestureKeyboardView(
         }
         val hold = Runnable {
             if (active[id] !== pointer || active.size != 1) return@Runnable
-            if (key.spec.code == 32) {
+            if (key.spec.code == 46 && events.editingGesturesEnabled()) {
+                pointer.punctuationPreview = true
+            } else if (key.spec.code == -5 && events.editingGesturesEnabled()) {
+                pointer.consumed = true
+                events.onDeleteWord(false)
+            } else if (key.spec.code == 32) {
                 pointer.consumed = true
                 pointer.cursor = true
                 session.discard(id)
@@ -289,7 +336,12 @@ class GestureKeyboardView(
         }
         pointer.hold = hold
         postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
-        if (active.size > 1) active.values.forEach { it.hold?.let { r -> removeCallbacks(r) } }
+        if (active.size > 1)
+            active.values.forEach {
+                it.hold?.let { r -> removeCallbacks(r) }
+                it.shortcutEligible = false
+                it.punctuationPreview = false
+            }
     }
 
     private fun samples(event: MotionEvent) {
@@ -330,6 +382,14 @@ class GestureKeyboardView(
         if (hypot(x - pointer.x, y - pointer.y) > ViewConfiguration.get(context).scaledTouchSlop) {
             pointer.hold?.let { removeCallbacks(it) }
         }
+        if (pointer.punctuationPreview) {
+            pointer.punctuation =
+                EditingGestures.punctuation(
+                    x - pointer.x,
+                    y - pointer.y,
+                    pointer.key.geometry.width / 2f,
+                )
+        }
         if (pointer.cursor) {
             val steps = ((x - pointer.lastX) / (12 * density)).toInt()
             repeat(kotlin.math.abs(steps)) { events.onCursorStep(if (steps < 0) -1 else 1) }
@@ -368,6 +428,25 @@ class GestureKeyboardView(
         pointer.hold?.let { removeCallbacks(it) }
         val x = event.getX(index)
         val y = event.getY(index)
+        if (!pointer.consumed && pointer.shortcutEligible && events.editingGesturesEnabled()) {
+            val dx = x - pointer.x
+            val dy = y - pointer.y
+            val unit = pointer.key.geometry.width / 2f
+            when (pointer.key.spec.code) {
+                -5 ->
+                    if (EditingGestures.deletesWord(dx, dy, unit)) {
+                        pointer.consumed = true
+                        events.onDeleteWord(true)
+                    }
+                46 -> {
+                    val value = EditingGestures.punctuation(dx, dy, unit)
+                    if (pointer.punctuationPreview || value != '.') {
+                        pointer.consumed = true
+                        events.onPunctuation(value)
+                    }
+                }
+            }
+        }
         val trace =
             if (pointer.tracked && !pointer.consumed)
                 session.end(id, x, y, event.eventTime, events.capital())

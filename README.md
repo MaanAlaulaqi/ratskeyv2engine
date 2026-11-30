@@ -85,6 +85,29 @@ Version 0.1.2 also retains unfinished-word traces and pending word boundaries ac
 same-editor restarts; completed swipe paths remain visible until the next touch. The scorer
 and dictionary ranking are unchanged.
 
+## Editing gestures (0.1.3)
+
+On a normal alphabetic keyboard, swipe left or right starting on Backspace to delete the
+word at the cursor. A stationary Backspace hold deletes the previous word. A plain tap
+still deletes one character. Password and other literal fields do not use word deletion.
+
+Hold period to reveal the directional punctuation preview, then slide and release:
+
+| Direction | Character |
+| --- | --- |
+| Left | `,` |
+| Up-left | `'` |
+| Up | `?` |
+| Up-right | `"` |
+| Right | `!` |
+| Stationary | `.` |
+
+A quick directional flick also works without waiting for the preview. Arabic comma and
+question mark are localized. The shortcuts start on function keys and are excluded when
+multiple fingers overlap, keeping the word-recognition engine unchanged.
+
+[Emulator punctuation preview](docs/punctuation-preview-0.1.3.png).
+
 ## Verification
 
 See [docs/PARITY.md](docs/PARITY.md) for how the original Java reference is used in test scope

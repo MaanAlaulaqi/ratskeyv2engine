@@ -379,6 +379,27 @@ class TypingSession(
         }
     }
 
+    fun punctuation(value: Char) {
+        reconcileComposition()
+        insert(value.toString(), null)
+    }
+
+    fun deleteWord(bothSides: Boolean) {
+        if (policy.literal) return
+        val editor = connection() ?: return
+        finishWord()
+        if (!editor.getSelectedText(0).isNullOrEmpty()) {
+            commitText("")
+            return
+        }
+        val before = editor.getTextBeforeCursor(4096, 0)?.toString() ?: return
+        val after = if (bothSides) editor.getTextAfterCursor(4096, 0)?.toString().orEmpty() else ""
+        val (left, right) =
+            WordDeletion.lengths(before, after, language?.nonletters.orEmpty(), bothSides)
+        if (left + right > 0 && editor.deleteSurroundingText(left, right))
+            selection.deleteBefore(left)
+    }
+
     fun deleteKey() = run { delete() }
 
     private fun delete() {

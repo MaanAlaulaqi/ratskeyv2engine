@@ -171,6 +171,20 @@ class SwipeInstrumentation : Instrumentation() {
             passwordTap('b'.code)
             await("literal dummy password") { text(password) == "a  b" }
             report.appendLine("PASS password retains both spaces and literal characters")
+            val pwDelete = pwLayout.keys.first { it.spec.code == -5 }.geometry
+            val pwFrom =
+                (passwordKeyboard.left + pwDelete.x + pwDelete.width / 2f) to
+                    (passwordKeyboard.top + pwDelete.y + pwDelete.height / 2f)
+            val pwTo = (pwFrom.first - pwDelete.width * .65f) to pwFrom.second
+            val pwDown = SystemClock.uptimeMillis()
+            inject(pwDown, pwDown, MotionEvent.ACTION_DOWN, listOf(0 to pwFrom))
+            SystemClock.sleep(25)
+            inject(pwDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to pwTo))
+            SystemClock.sleep(25)
+            inject(pwDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to pwTo))
+            await("password Backspace remains literal") { text(password) == "a  " }
+            report.appendLine("PASS password disables word-delete gesture")
+
             focus(activity, normal)
             waitForKeyboard()
             runOnMainSync { normal.setText("") }
@@ -392,6 +406,69 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS automatic word spacing after restart")
             runOnMainSync { normal.setText("") }
             SystemClock.sleep(250)
+            // Editing shortcuts are anchored to their special keys, never letter traces.
+            fun setEditor(value: String, cursor: Int = value.length) {
+                runOnMainSync {
+                    normal.setText(value)
+                    normal.setSelection(cursor)
+                }
+                SystemClock.sleep(250)
+            }
+            fun functionPoint(code: Int): Pair<Float, Float> {
+                val key = bothLayout.keys.first { it.spec.code == code }.geometry
+                return (both.left + key.x + key.width / 2f) to (both.top + key.y + key.height / 2f)
+            }
+            fun flick(
+                code: Int,
+                dx: Float,
+                dy: Float,
+                hold: Boolean = false,
+                capture: Boolean = false,
+            ) {
+                val from = functionPoint(code)
+                val to = (from.first + dx) to (from.second + dy)
+                val down = SystemClock.uptimeMillis()
+                inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to from))
+                SystemClock.sleep(if (hold) 650 else 25)
+                if (capture) screenshot("punctuation-preview")
+                inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to to))
+                SystemClock.sleep(35)
+                inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to to))
+            }
+            val distance = bothLayout.keys.first { it.spec.code == 46 }.geometry.width * .65f
+            setEditor("hello world")
+            flick(-5, -bothLayout.keys.first { it.spec.code == -5 }.geometry.width * .65f, 0f)
+            await("word deletion from backspace") { text(normal) == "hello " }
+            report.appendLine("PASS Backspace left swipe deletes last word")
+            setEditor("hello world!", 8)
+            flick(-5, -bothLayout.keys.first { it.spec.code == -5 }.geometry.width * .65f, 0f)
+            await("word deletion inside word") { text(normal) == "hello !" }
+            report.appendLine("PASS Backspace swipe deletes both sides of cursor")
+            val directions =
+                listOf(
+                    Triple(',', -distance, 0f),
+                    Triple('\'', -distance, -distance),
+                    Triple('?', 0f, -distance),
+                    Triple('"', distance, -distance),
+                    Triple('!', distance, 0f),
+                )
+            for ((punctuation, dx, dy) in directions) {
+                setEditor("hello")
+                flick(46, dx, dy, hold = true, capture = punctuation == '?')
+                await("held period selects $punctuation") { text(normal) == "hello$punctuation" }
+            }
+            report.appendLine(
+                "PASS held period selects comma, apostrophe, question, quote and exclamation"
+            )
+            setEditor("hello")
+            flick(46, -distance, 0f)
+            await("quick period flick") { text(normal) == "hello," }
+            report.appendLine("PASS quick period flick without hold")
+            setEditor("hello")
+            flick(46, 0f, 0f, hold = true)
+            await("stationary period hold") { text(normal) == "hello." }
+            report.appendLine("PASS stationary period hold inserts one period")
+            setEditor("")
             await("readable emoji toolbar button") {
                 findCandidate("☺ Emoji")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
