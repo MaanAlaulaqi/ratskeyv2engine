@@ -1126,17 +1126,7 @@ class SwipeInstrumentation : Instrumentation() {
             SystemClock.sleep(700)
             waitForIdleSync()
             screenshot("unicode-picker")
-            fun mathCell(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-                if (node.className?.toString() == "android.widget.GridView") return node.getChild(0)
-                for (i in 0 until node.childCount) node.getChild(i)?.let { mathCell(it)?.let { return it } }
-                return null
-            }
-            val cell = uiAutomation.windows.mapNotNull { it.root }.firstNotNullOfOrNull(::mathCell)
-                ?: error("First mathematical operator cell unavailable")
-            val mathBounds = Rect()
-            cell.getBoundsInScreen(mathBounds)
-            tap(mathBounds.exactCenterX(), mathBounds.exactCenterY())
-            await("Unicode tile inserts the expected scalar") { text(normal) == "∀" }
+            tapExactPickerGlyph(math.first(), normal, "∀")
             report.appendLine("PASS readable emoji/Unicode picker controls and exact raw mathematical scalar insertion")
             // Run the timing-sensitive legacy case last so emulator dispatch latency
             // cannot hide evidence for the independent application checks.
@@ -1433,6 +1423,45 @@ class SwipeInstrumentation : Instrumentation() {
         }
     }
 
+    /** Find the exact catalog identity in the visible IME grid, not child index or old tile size. */
+    private fun tapExactPickerGlyph(
+        expected: com.ratskey.v2.data.SymbolEntry,
+        normal: EditText,
+        expectedHost: String,
+    ) {
+        fun locate(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.isVisibleToUser &&
+                (node.contentDescription?.toString() == expected.description ||
+                    node.text?.toString() == expected.text)) {
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (bounds.width() > 0 && bounds.height() > 0) return node
+            }
+            for (i in 0 until node.childCount)
+                node.getChild(i)?.let { locate(it)?.let { return it } }
+            return null
+        }
+        var target: AccessibilityNodeInfo? = null
+        await("visible catalog entry ${expected.description}") {
+            target = uiAutomation.windows.filter {
+                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }.mapNotNull { it.root }.firstNotNullOfOrNull(::locate)
+            target != null
+        }
+        val node = checkNotNull(target)
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        report.appendLine("Picker target: text='${node.text}' description='${node.contentDescription}' bounds=$bounds")
+        tap(bounds.exactCenterX(), bounds.exactCenterY())
+        try {
+            await("Unicode tile inserts the expected scalar") { text(normal) == expectedHost }
+        } catch (failure: Throwable) {
+            report.appendLine("Dummy host observed after exact catalog tap: '${text(normal)}'")
+            screenshot("exact-unicode-insertion-failure")
+            throw failure
+        }
+    }
+
     private fun runPickerAudit(normal: EditText) {
         val preferences = targetContext.getSharedPreferences("emotes", 0)
         val old = preferences.getStringSet("custom", emptySet()).orEmpty().toSet()
@@ -1530,6 +1559,14 @@ class SwipeInstrumentation : Instrumentation() {
             check(grid() != null) { "Selecting an emote closed the picker" }
             tap(bounds.exactCenterX(), bounds.exactCenterY())
             await("same emote inserts again without closing") { text(normal) == value + value }
+            click("Unicode")
+            click("Math")
+            val firstMath = com.ratskey.v2.data.SymbolCatalog(targetContext).use {
+                it.unicodePage("", "block:Mathematical Operators", 0, 1).single()
+            }
+            check(firstMath.text == "∀")
+            tapExactPickerGlyph(firstMath, normal, value + value + "∀")
+            report.appendLine("PASS exact Unicode Math tile commits its raw catalog scalar")
             click("×")
             waitForKeyboard()
             report.appendLine("PASS entry beyond original page inserts into host editor")
