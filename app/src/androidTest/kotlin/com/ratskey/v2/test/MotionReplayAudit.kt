@@ -253,4 +253,73 @@ internal object MotionReplayAudit {
         }
         report.appendLine("PASS MotionEvent cancellation, geometry resize and layout change discard unfinished and completed gesture traces")
     }
+    /** Replays the same two-finger path and draw operations for every decorative style. */
+    fun runTrailStyles(instrumentation: Instrumentation, report: StringBuilder) {
+        val context = instrumentation.targetContext
+        val layouts = LayoutRepository(context)
+        val language = layouts.language("en")
+        val engine = context.assets.open("dictionaries/${language.dictionary}").reader().use {
+            WordRecognitionEngine(RankedLexicon.read(it, language.rules.mapping), language.rules)
+        }
+        var baseline: List<GestureTrace>? = null
+        var expectedTaps: List<Int>? = null
+        var baselineCandidates: List<com.ratskey.engine.WordCandidate>? = null
+        for (style in com.ratskey.v2.data.TrailStyle.entries) {
+            lateinit var observed: List<GestureTrace>
+            lateinit var taps: List<Int>
+            instrumentation.runOnMainSync {
+                val f = Fixture(context, layouts)
+                val theme = com.ratskey.v2.data.KeyboardTheme.carbon()
+                val appearance = theme.appearance
+                f.view.theme = theme.copy(appearance = appearance.copy(
+                    firstTrail = appearance.firstTrail.copy(style = style, glyph = "✨|🐾", glow = 55),
+                    secondTrail = appearance.secondTrail.copy(style = style, glyph = "A|B", glow = 25),
+                ))
+                val bitmap = android.graphics.Bitmap.createBitmap(f.view.width, f.view.height,
+                    android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                val c = f.point('c')
+                val t = f.point('t')
+                val a = f.point('a')
+                val s = f.point('s')
+                try {
+                    f.dispatch(MotionEvent.ACTION_DOWN, Frame(0, listOf(17 to c)))
+                    f.dispatch(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                        Frame(20, listOf(17 to c, 3 to a)))
+                    val frames = listOf(.25f, .5f, .75f, 1f).mapIndexed { index, fraction ->
+                        Frame(35L + index * 15, listOf(3 to a.toward(s, fraction), 17 to c.toward(t, fraction)))
+                    }
+                    f.dispatch(MotionEvent.ACTION_MOVE, frames.first(), *frames.drop(1).toTypedArray())
+                    f.view.draw(canvas)
+                    val last = frames.last().pointers
+                    f.dispatch(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                        Frame(95, last))
+                    f.view.draw(canvas)
+                    check(f.receiver.batches.isEmpty())
+                    f.dispatch(MotionEvent.ACTION_UP, Frame(115, last.filterNot { it.first == 17 }))
+                    f.view.draw(canvas)
+                    val batch = f.receiver.batches.single()
+                    check(batch.gesture && batch.traces.size == 2)
+                    observed = batch.traces
+                    taps = batch.taps.map { it.key.spec.code }
+                } finally {
+                    f.view.resetTouches()
+                    bitmap.recycle()
+                }
+            }
+            val candidates = engine.analyze(observed).candidates
+            check(candidates.isNotEmpty()) { "Style replay must exercise successful recognition" }
+            if (baseline == null) {
+                baseline = observed
+                expectedTaps = taps
+                baselineCandidates = candidates
+            } else {
+                check(observed.size == checkNotNull(baseline).size)
+                checkNotNull(baseline).zip(observed).forEach { (a, b) -> compareTrace(a, b) }
+                check(expectedTaps == taps && baselineCandidates == candidates) { "Decorative style $style changed input" }
+            }
+        }
+        report.appendLine("PASS all nine decorative trail styles preserve two-pointer traces, taps and ordered candidates")
+    }
+
 }

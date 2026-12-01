@@ -15,6 +15,8 @@ import com.ratskey.engine.GestureTrace
 import com.ratskey.engine.MultiTouchSession
 import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.data.TrailSettings
+import com.ratskey.v2.data.TrailStyle
 import com.ratskey.v2.ime.FeedbackEvent
 import com.ratskey.v2.ime.ShiftMode
 import com.ratskey.v2.layout.KeyboardLayout
@@ -86,7 +88,9 @@ class GestureKeyboardView(
         val tracked: Boolean,
         val modifier: Boolean,
         val trail: Path,
-        val color: Int,
+        val trailSettings: TrailSettings,
+        val reducedMotion: Boolean,
+        var trailPointCount: Int = 1,
         var highlighted: PositionedKey = key,
         var consumed: Boolean = false,
         var lastX: Float = x,
@@ -152,7 +156,9 @@ class GestureKeyboardView(
     val hasActiveInteraction: Boolean
         get() = active.isNotEmpty() || trackpad.active || symbolDrag != null
 
-    private data class FinishedTrail(val path: Path, val color: Int)
+    private data class FinishedTrail(
+        val path: Path, val settings: TrailSettings, val finishedAt: Long, val reducedMotion: Boolean,
+    )
 
     private val finishedTrails = mutableListOf<FinishedTrail>()
     private var trailIndex = 0
@@ -198,6 +204,31 @@ class GestureKeyboardView(
     }
 
     private val density = resources.displayMetrics.density
+    private val trailRenderer = GestureTrailRenderer(density)
+    private val previewTrails = arrayOf(Path(), Path())
+    private var trailPreviewEnabled = false
+
+    /** Synthetic decoration only; intended for the settings preview board. */
+    fun setTrailPreviewEnabled(enabled: Boolean) {
+        if (trailPreviewEnabled == enabled) return
+        trailPreviewEnabled = enabled
+        updateTrailPreview(width, height)
+        invalidate()
+    }
+
+    private fun updateTrailPreview(w: Int, h: Int) {
+        previewTrails.forEach { it.reset() }
+        if (!trailPreviewEnabled || w <= 0 || h <= 0) return
+        val first = previewTrails[0]
+        first.moveTo(w * .12f, h * .29f)
+        first.cubicTo(w * .25f, h * .65f, w * .42f, h * .08f, w * .58f, h * .48f)
+        val second = previewTrails[1]
+        second.moveTo(w * .53f, h * .71f)
+        second.cubicTo(w * .65f, h * .35f, w * .78f, h * .85f, w * .9f, h * .29f)
+    }
+
+    private fun reducedTrailMotion(): Boolean = trailAppearance.reducedMotion ||
+        (android.os.Build.VERSION.SDK_INT >= 26 && !android.animation.ValueAnimator.areAnimatorsEnabled())
     var heightStep = KeyboardHeightPolicy.normalize(
         context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
             .getInt(heightPreferenceKey(), KeyboardHeightPolicy.SMALLEST))
@@ -231,9 +262,13 @@ class GestureKeyboardView(
         set(value) {
             if (field == value) return
             field = value
+            trailAppearance = value.appearance.normalized()
+            trailRenderer.prepare(trailAppearance.firstTrail)
+            trailRenderer.prepare(trailAppearance.secondTrail)
             rebuildVisuals()
             invalidate()
         }
+    private var trailAppearance = theme.appearance.normalized()
 
     private var hintContext = ""
     private var displayName = "kbd_qwerty"
@@ -263,6 +298,8 @@ class GestureKeyboardView(
     init {
         contentDescription = "RatsKey gesture keyboard"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        trailRenderer.prepare(trailAppearance.firstTrail)
+        trailRenderer.prepare(trailAppearance.secondTrail)
     }
 
     val recognitionGeometry
@@ -369,6 +406,7 @@ class GestureKeyboardView(
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        updateTrailPreview(w, h)
         rebuild(w)
     }
 
@@ -529,22 +567,39 @@ class GestureKeyboardView(
                 paint.alpha = 255
             }
         }
-        if (events.canRecognize()) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2 * density
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.strokeJoin = Paint.Join.ROUND
-            for (trail in finishedTrails) {
-                paint.color = trail.color
-                canvas.drawPath(trail.path, paint)
+        if (events.canRecognize() && !events.sensitiveField()) {
+            val now = android.os.SystemClock.uptimeMillis()
+            var needsFrame = false
+            var staticExpiry = Long.MAX_VALUE
+            // Index loop avoids allocating an iterator on every fading frame.
+            var i = 0
+            while (i < finishedTrails.size) {
+                val trail = finishedTrails[i]
+                val elapsed = now - trail.finishedAt
+                val fade = TrailRenderPolicy.fade(elapsed, trail.settings.fadeMs, trail.reducedMotion)
+                if (fade <= 0f) {
+                    finishedTrails.removeAt(i)
+                    continue
+                }
+                trailRenderer.draw(canvas, trail.path, trail.settings, fade)
+                if (trail.settings.fadeMs > 0 && trail.settings.opacity > 0) {
+                    if (trail.reducedMotion) staticExpiry = minOf(staticExpiry, trail.settings.fadeMs - elapsed)
+                    else needsFrame = true
+                }
+                i++
             }
             for (pointer in active.values) {
-                if (pointer.tracked && !pointer.consumed) {
-                    paint.color = pointer.color
-                    canvas.drawPath(pointer.trail, paint)
-                }
+                if (pointer.tracked && !pointer.consumed)
+                    trailRenderer.draw(canvas, pointer.trail, pointer.trailSettings)
             }
-            paint.style = Paint.Style.FILL
+            if (isAttachedToWindow) {
+                if (needsFrame) postInvalidateOnAnimation()
+                else if (staticExpiry != Long.MAX_VALUE) postInvalidateDelayed(staticExpiry.coerceAtLeast(1L))
+            }
+        } else if (finishedTrails.isNotEmpty()) finishedTrails.clear()
+        if (trailPreviewEnabled && !events.sensitiveField()) {
+            trailRenderer.draw(canvas, previewTrails[0], trailAppearance.firstTrail)
+            trailRenderer.draw(canvas, previewTrails[1], trailAppearance.secondTrail)
         }
         active.values.firstOrNull { it.punctuationPreview }?.let { drawPunctuation(canvas, it) }
     }
@@ -593,9 +648,10 @@ class GestureKeyboardView(
                 events.canRecognize() &&
                 key.spec.code >= 0 &&
                 Character.isLetter(key.spec.code)
-        val color = if (trailIndex++ % 2 == 0) Color.rgb(65, 211, 226) else Color.rgb(191, 140, 255)
+        val trailSettings = trailAppearance.trail(trailIndex++)
         val pointer =
-            Pointer(key, x, y, capital, tracked, modifier, Path().apply { moveTo(x, y) }, color)
+            Pointer(key, x, y, capital, tracked, modifier, Path().apply { moveTo(x, y) },
+                trailSettings, reducedTrailMotion())
         active[id] = pointer
         events.onFeedback(FeedbackEvent.KEY)
         if (tracked) alpha?.geometry?.let { session.begin(id, event.eventTime, x, y, it, capital) }
@@ -630,6 +686,7 @@ class GestureKeyboardView(
                 ) {
                     active.clear()
                     taps.clear()
+                    finishedTrails.clear()
                     session.reset()
                     events.onFeedback(FeedbackEvent.HOLD)
                 }
@@ -688,6 +745,8 @@ class GestureKeyboardView(
         if (hypot(x - pointer.x, y - pointer.y) > ViewConfiguration.get(context).scaledTouchSlop) {
             pointer.hold?.let { removeCallbacks(it) }
         }
+        val previousX = pointer.lastX
+        val previousY = pointer.lastY
         pointer.lastX = x
         pointer.lastY = y
         if (pointer.punctuationPreview) {
@@ -718,12 +777,24 @@ class GestureKeyboardView(
                 val key = shown.keys.first { it.geometry === last }
                 taps.add(KeyTap(key, pointer.capital, split))
                 pointer.key = shown.hit(x, y)
-                pointer.trail.moveTo(x, y)
+                appendTrail(pointer, x, y, previousX, previousY, discontinuity = true)
             } else {
                 session.sample(id, x, y, time)
-                pointer.trail.lineTo(x, y)
+                appendTrail(pointer, x, y, previousX, previousY, discontinuity = false)
             }
         }
+    }
+
+    /** Visual-only path pruning does not discard, decimate or reorder recognition samples. */
+    private fun appendTrail(pointer: Pointer, x: Float, y: Float,
+        previousX: Float, previousY: Float, discontinuity: Boolean) {
+        if (pointer.trailSettings.style == TrailStyle.OFF) return
+        if (TrailRenderPolicy.trimmed(pointer.trailPointCount)) {
+            pointer.trail.reset()
+            if (!discontinuity) pointer.trail.moveTo(previousX, previousY)
+        }
+        if (discontinuity) pointer.trail.moveTo(x, y) else pointer.trail.lineTo(x, y)
+        pointer.trailPointCount = TrailRenderPolicy.appendCount(pointer.trailPointCount, discontinuity)
     }
 
     private fun end(event: MotionEvent, index: Int) {
@@ -757,8 +828,11 @@ class GestureKeyboardView(
             if (pointer.tracked && !pointer.consumed)
                 session.end(id, x, y, event.eventTime, events.capital())
             else null
-        if (!pointer.consumed && trace != null && trace.keys.size > 1) {
-            finishedTrails.add(FinishedTrail(pointer.trail, pointer.color))
+        if (!pointer.consumed && trace != null && trace.keys.size > 1 &&
+            pointer.trailSettings.style != TrailStyle.OFF && !events.sensitiveField()) {
+            if (finishedTrails.size >= TrailRenderPolicy.MAX_COMPLETED) finishedTrails.removeAt(0)
+            finishedTrails.add(FinishedTrail(pointer.trail, pointer.trailSettings,
+                android.os.SystemClock.uptimeMillis(), pointer.reducedMotion))
         }
         if (!pointer.consumed) {
             val tap = KeyTap(pointer.key, pointer.capital, trace)

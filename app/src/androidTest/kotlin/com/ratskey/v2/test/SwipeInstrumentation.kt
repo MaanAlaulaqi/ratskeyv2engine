@@ -48,6 +48,7 @@ class SwipeInstrumentation : Instrumentation() {
     override fun onStart() {
         try {
             MotionReplayAudit.run(this, report)
+            MotionReplayAudit.runTrailStyles(this, report)
             if (motionReplayOnly) {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
@@ -56,6 +57,8 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS isolated search InputConnection composition, selection, deletion and closure")
             runOnMainSync { AppearanceProfileAudit.run(targetContext) }
             report.appendLine("PASS personalized appearance JSON, legacy and malformed fallback, profile persistence and global preferences")
+            runOnMainSync { TrailEffectAudit.run() }
+            report.appendLine("PASS all decorative trail styles and pixel-exact Classic rendering")
             if (!coreAuditOnly && !polishAuditOnly) LanguageAudit.run(targetContext, report)
             runLayoutPreferenceAudit()
             if (languageAuditOnly) {
