@@ -257,6 +257,30 @@ class TypingSession(
         }
     }
 
+    /**
+     * Commits one explicitly selected catalog item literally, even when all its characters are
+     * letters. Unlike ordinary explicit typing, it cannot become a recognition trace or later
+     * correction candidate. Preserve the established pending swipe/punctuation spacing.
+     *
+     * Returns true only if the editor accepted the symbol commit; callers may then record a
+     * recent symbol. An ended session or protected editor always rejects it.
+     */
+    fun insertSymbol(value: String): Boolean {
+        if (value.isEmpty() || policy.password) return false
+        val editorIdentity = identity ?: return false
+        val editor = connection() ?: return false
+        reconcileComposition()
+        if (!policy.literal) {
+            prepareNextWord()
+            finishWord()
+        }
+        // Defensive recheck after observer callbacks during composition cleanup.
+        if (connection() !== editor || identity != editorIdentity || policy.password) return false
+        if (!editor.commitText(value, 1)) return false
+        selection.replaceText(value.length, false)
+        return true
+    }
+
     fun insertAlternate(value: String) {
         reconcileComposition()
         if (policy.literal) {

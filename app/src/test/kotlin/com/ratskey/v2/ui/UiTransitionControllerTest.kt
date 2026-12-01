@@ -1,0 +1,131 @@
+package com.ratskey.v2.ui
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class UiTransitionControllerTest {
+    @Test
+    fun searchUsesOpeningSectionAndQueryDestinationUntilBack() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        controller.request(UiEvent.ChangeSection(SymbolSection.UNICODE))
+        controller.request(UiEvent.OpenSearch)
+        assertEquals(UiMode.Searching(SymbolSection.UNICODE), controller.state.mode)
+        assertEquals(InputDestination.QUERY, controller.state.destination)
+        assertEquals(TransitionResult.REJECTED, controller.request(UiEvent.ChangeSection(SymbolSection.EMOTES)))
+        controller.request(UiEvent.Back)
+        assertEquals(UiMode.Browsing(SymbolSection.UNICODE), controller.state.mode)
+        assertEquals(InputDestination.HOST_EDITOR, controller.state.destination)
+        controller.request(UiEvent.Back)
+        assertEquals(UiMode.Typing, controller.state.mode)
+    }
+
+    @Test
+    fun resultSelectionDoesNotChangeSearchModeOrDestination() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        controller.request(UiEvent.OpenSearch)
+        val state = controller.state
+        repeat(3) {
+            assertTrue(controller.canInsertSymbol())
+            assertEquals(state, controller.state)
+        }
+    }
+
+    @Test
+    fun destinationChangeWaitsUntilAllGesturesAreSettled() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        assertEquals(TransitionResult.DEFERRED, controller.request(UiEvent.OpenSearch, gesturesActive = true))
+        assertEquals(InputDestination.HOST_EDITOR, controller.state.destination)
+        assertEquals(TransitionResult.APPLIED, controller.gesturesSettled())
+        assertEquals(InputDestination.QUERY, controller.state.destination)
+        assertEquals(TransitionResult.UNCHANGED, controller.gesturesSettled())
+    }
+
+    @Test
+    fun laterExplicitCloseSupersedesDeferredOpen() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI), gesturesActive = true)
+        controller.request(UiEvent.Close, gesturesActive = true)
+        controller.gesturesSettled()
+        assertEquals(UiMode.Typing, controller.state.mode)
+    }
+
+    @Test
+    fun oldSearchCallbacksAreRejectedAfterQueryChangeOrEditorChange() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        controller.request(UiEvent.OpenSearch)
+        val first = controller.searchChanged()!!
+        val second = controller.searchChanged()!!
+        assertFalse(controller.acceptsSearch(first))
+        assertTrue(controller.acceptsSearch(second))
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        controller.request(UiEvent.OpenSearch)
+        assertFalse(controller.acceptsSearch(second))
+    }
+
+    @Test
+    fun protectedEditorDiscardsDeferredSearchAndRejectsPicker() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        controller.request(UiEvent.OpenSearch, gesturesActive = true)
+        controller.beginEditor(false)
+        assertEquals(TransitionResult.REJECTED, controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI)))
+        assertEquals(TransitionResult.UNCHANGED, controller.gesturesSettled())
+        assertEquals(UiMode.Typing, controller.state.mode)
+        assertEquals(InputDestination.HOST_EDITOR, controller.state.destination)
+        assertNull(controller.searchChanged())
+        assertFalse(controller.canInsertSymbol())
+    }
+
+    @Test
+    fun dismissingOverlayRestoresSearchWithoutDestinationOrGenerationChange() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOTES))
+        controller.request(UiEvent.OpenSearch)
+        val token = controller.searchChanged()!!
+        controller.request(UiEvent.ShowOverlay(UiOverlay.LANGUAGE_MENU))
+        assertEquals(InputDestination.QUERY, controller.state.destination)
+        controller.request(UiEvent.Back)
+        assertNull(controller.state.overlay)
+        assertEquals(UiMode.Searching(SymbolSection.EMOTES), controller.state.mode)
+        assertTrue(controller.acceptsSearch(token))
+    }
+
+    @Test
+    fun staleResultClickCannotInsertIntoNewEditor() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        val epoch = controller.state.editorEpoch
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        assertFalse(controller.canInsertSymbol(epoch))
+        assertTrue(controller.canInsertSymbol())
+    }
+
+    @Test
+    fun closingSearchInvalidatesResultsAndReopeningCreatesDistinctGeneration() {
+        val controller = UiTransitionController()
+        controller.beginEditor(true)
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        controller.request(UiEvent.OpenSearch)
+        val token = controller.searchChanged()!!
+        controller.request(UiEvent.Close)
+        assertFalse(controller.acceptsSearch(token))
+        assertFalse(controller.canInsertSymbol())
+        controller.request(UiEvent.OpenBrowser(SymbolSection.EMOJI))
+        controller.request(UiEvent.OpenSearch)
+        assertFalse(controller.acceptsSearch(token))
+    }
+}

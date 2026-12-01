@@ -87,3 +87,14 @@ mise.local.toml
 /tools/check-env.sh
 /tools/release-apk.sh
 /tools/test-emulator.sh
+
+# Private development notes and emulator workflows
+/PERSONALIZATION.md
+/UI-ACCEPTANCE.md
+/UI-BASELINE.md
+/UI-DESIGN.md
+/UI-EPIC.md
+/UI-SEARCH-SCOUT.md
+/UI-STATE-CONTRACT.md
+/tools/run-ui-audit.sh
+/tools/dev-preview.sh

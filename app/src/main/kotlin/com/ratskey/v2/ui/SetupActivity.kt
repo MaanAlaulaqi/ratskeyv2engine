@@ -2,11 +2,12 @@ package com.ratskey.v2.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.ColorStateList
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.ratskey.v2.data.ThemeStore
@@ -25,10 +26,15 @@ class SetupActivity : Activity() {
     private lateinit var selection: KeyboardSelection
     private lateinit var languageButton: Button
     private lateinit var layoutButton: Button
+    private lateinit var densityButton: Button
+    private lateinit var heightButton: Button
+    private val chrome by lazy { NativeUiTokens.from(NativeUiTokens.nearBlackTheme()) }
     private val selectionListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (KeyboardSelection.isSelectionPreference(key) && ::preview.isInitialized)
                 preview.post { refreshSelection() }
+            if ((key == "picker_density" || KeyboardHeightPolicy.isPreference(key)) && ::heightButton.isInitialized)
+                heightButton.post { refreshSizing() }
         }
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
 
@@ -44,24 +50,25 @@ class SetupActivity : Activity() {
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(16), dp(16), dp(24))
-                setBackgroundColor(Color.rgb(20, 24, 32))
+                setBackgroundColor(chrome.background)
             }
-        fun heading(value: String, size: Float = 20f) =
+        fun heading(value: String, size: Float = 20f, muted: Boolean = false) =
             TextView(this).apply {
                 text = value
                 textSize = size
-                setTextColor(Color.WHITE)
+                setTextColor(if (muted) chrome.mutedText else chrome.primaryText)
                 setPadding(0, dp(4), 0, dp(4))
             }
         panel.addView(heading("RatsKey", 30f))
-        panel.addView(heading("V2  ·  Offline two-finger typing", 15f))
+        panel.addView(heading("V2  ·  Offline two-finger typing", 15f, muted = true))
         val testing = section("Test input")
         testing.addView(
             EditText(this).apply {
                 id = android.R.id.input
                 hint = "Try two-finger swiping here"
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.LTGRAY)
+                setTextColor(chrome.primaryText)
+                setHintTextColor(chrome.mutedText)
+                backgroundTintList = ColorStateList.valueOf(chrome.border)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 minLines = 2
             },
@@ -71,8 +78,9 @@ class SetupActivity : Activity() {
             EditText(this).apply {
                 id = android.R.id.edit
                 hint = "Dummy password test"
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.LTGRAY)
+                setTextColor(chrome.primaryText)
+                setHintTextColor(chrome.mutedText)
+                backgroundTintList = ColorStateList.valueOf(chrome.border)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             },
             LinearLayout.LayoutParams(-1, -2),
@@ -115,10 +123,30 @@ class SetupActivity : Activity() {
         appearance.addView(
             button("Keyboard text size  ›") {
                 showTypographyDialog(this, prefs) {
-                    preview.typography = KeyboardTypography.read(prefs)
+                    preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
                 }
             }
         )
+        appearance.addView(TextView(this).apply {
+            text = "Device-wide text size and symbol density apply to profiles that inherit defaults. Edit per-profile overrides in Theme profiles."
+            textSize = 12f
+            setTextColor(chrome.mutedText)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        })
+        densityButton = button("") { chooseDensity() }
+        appearance.addView(densityButton)
+        heightButton = button("") {
+            prefs.edit().putInt(heightPreferenceKey(), 0).remove(KeyboardHeightPolicy.LEGACY_DP_KEY).apply()
+            refreshSizing()
+        }
+        appearance.addView(heightButton)
+        appearance.addView(TextView(this).apply {
+            text = "Swipe upward from Backspace to cycle through small height changes. The fourth swipe resets to smallest."
+            textSize = 13f
+            setTextColor(chrome.mutedText)
+            setPadding(dp(8), dp(4), dp(8), dp(6))
+        })
+        refreshSizing()
         preview =
             GestureKeyboardView(
                 this,
@@ -173,6 +201,7 @@ class SetupActivity : Activity() {
         if (::preview.isInitialized) {
             refreshSelection()
             refreshTheme()
+            refreshSizing()
         }
     }
 
@@ -188,23 +217,23 @@ class SetupActivity : Activity() {
         }
 
     private fun section(title: String): LinearLayout {
-        val card =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(8), dp(12), dp(12))
-                background = surface(Color.rgb(32, 39, 50), 16)
-            }
-        card.addView(
+        val group = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        group.addView(View(this).apply { setBackgroundColor(chrome.border) },
+            LinearLayout.LayoutParams(-1, dp(1)))
+        group.addView(
             TextView(this).apply {
                 text = title
-                textSize = 18f
-                setTextColor(0xff9edbd4.toInt())
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+                textSize = 17f
+                setTextColor(chrome.primaryText)
+                setPadding(dp(8), dp(12), dp(8), dp(6))
                 setTypeface(null, android.graphics.Typeface.BOLD)
+                if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             }
         )
-        panel.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        return card
+        panel.addView(group, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        return group
     }
 
     private fun button(value: String, action: () -> Unit) =
@@ -214,15 +243,15 @@ class SetupActivity : Activity() {
             textSize = 15f
             minHeight = dp(48)
             gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
-            setTextColor(Color.WHITE)
-            setPadding(dp(14), 0, dp(14), 0)
+            setTextColor(chrome.primaryText)
+            setPadding(dp(12), 0, dp(12), 0)
             background =
                 android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(0x33ffffff),
-                    surface(Color.rgb(48, 59, 73), 10),
+                    ColorStateList.valueOf(chrome.pressedSurface),
+                    surface(chrome.contentSurface, NativeUiTokens.controlCornerDp),
                     null,
                 )
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) }
             setOnClickListener { action() }
         }
 
@@ -230,8 +259,16 @@ class SetupActivity : Activity() {
         Switch(this).apply {
             text = label
             isChecked = prefs.getBoolean(key, default)
-            setTextColor(Color.WHITE)
-            minHeight = dp(52)
+            setTextColor(chrome.primaryText)
+            minHeight = dp(48)
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(chrome.highlightText, chrome.mutedText),
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(chrome.pressedSurface, chrome.controlSurface),
+            )
             setPadding(dp(8), 0, dp(8), 0)
             setOnCheckedChangeListener { _, value -> prefs.edit().putBoolean(key, value).apply() }
         }
@@ -279,6 +316,35 @@ class SetupActivity : Activity() {
         dialog.show()
     }
 
+    private fun heightPreferenceKey() = KeyboardHeightPolicy.preferenceKey(
+        resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+    )
+
+    private fun refreshSizing() {
+        val comfortable = prefs.getString("picker_density", "compact") == "comfortable"
+        densityButton.text = "Symbol density · " + (if (comfortable) "Comfortable" else "Compact") + "  ›"
+        val step = KeyboardHeightPolicy.normalize(prefs.getInt(heightPreferenceKey(), 0))
+        heightButton.text = if (step > 0) "Reset keyboard height · ${KeyboardHeightPolicy.label(step)}" else
+            "Keyboard height · Smallest"
+        heightButton.isEnabled = step > 0
+        heightButton.alpha = if (step > 0) 1f else .8f
+        if (::preview.isInitialized) preview.heightStep = step
+    }
+
+    private fun chooseDensity() {
+        val comfortable = prefs.getString("picker_density", "compact") == "comfortable"
+        AlertDialog.Builder(this)
+            .setTitle("Symbol density")
+            .setSingleChoiceItems(arrayOf("Compact · more items", "Comfortable · larger targets"),
+                if (comfortable) 1 else 0) { dialog, index ->
+                prefs.edit().putString("picker_density", if (index == 1) "comfortable" else "compact").apply()
+                refreshSizing()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun chooseLanguage() {
         val options = layouts.languages
         AlertDialog.Builder(this)
@@ -323,7 +389,7 @@ class SetupActivity : Activity() {
 
     private fun refreshTheme() {
         preview.theme = themes.active()
-        preview.typography = KeyboardTypography.read(prefs)
+        preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
         themeButton.text = "Theme profiles · ${themes.active().name}  ›"
     }
 }
