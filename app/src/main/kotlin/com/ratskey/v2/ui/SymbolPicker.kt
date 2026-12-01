@@ -2,8 +2,6 @@ package com.ratskey.v2.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
@@ -16,9 +14,12 @@ import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.GridView
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.ratskey.v2.R
 import com.ratskey.v2.data.EmoteCatalog
 import com.ratskey.v2.data.EmojiCategory
 import com.ratskey.v2.data.KeyboardTheme
@@ -162,13 +163,17 @@ class SymbolPicker(
         (if (searchQuery == null) tabs else tabs.sortedBy { if (it.first == initialMode) 0 else 1 }).forEach { (mode, label) ->
             val tab = button(label) { switchMode(mode) }
             tabButtons[mode] = tab
-            tabRow.addView(tab, LayoutParams(-2, -1))
+            tabRow.addView(tab, LayoutParams(0, -1, 1f))
         }
-        val tabScroll = horizontal(tabRow)
+        // Share the available header evenly; retain a scroll fallback when a narrow
+        // viewport or enlarged system text cannot accommodate all three labels.
+        tabRow.minimumWidth = tabButtons.values.maxOf {
+            maxOf(dp(48), kotlin.math.ceil(it.paint.measureText(it.text.toString())).toInt() +
+                it.paddingLeft + it.paddingRight)
+        } * tabs.size
+        val tabScroll = horizontal(tabRow).apply { isFillViewport = true }
         header.addView(tabScroll, LayoutParams(0, -1, 1f))
-        if (searchQuery == null) header.addView(button("", "Search", searchIcon = true) {
-            if (!closed) startSearch(currentMode)
-        }, LayoutParams(dp(48), -1))
+        if (searchQuery == null) header.addView(searchButton(), LayoutParams(dp(48), -1))
         header.addView(button("×", "Close symbol picker") { dismiss() }, LayoutParams(dp(48), -1))
         addView(header, LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
         updateTabs()
@@ -209,8 +214,8 @@ class SymbolPicker(
         addView(content)
     }
 
-    private fun button(label: String, description: String = label, searchIcon: Boolean = false, action: () -> Unit) =
-        (if (searchIcon) SearchIcon(context) else TextView(context)).apply {
+    private fun button(label: String, description: String = label, action: () -> Unit) =
+        TextView(context).apply {
             text = label
             contentDescription = description
             textSize = 13f
@@ -226,29 +231,22 @@ class SymbolPicker(
             setButtonAppearance(this, false)
         }
 
-    /** A fixed-size, theme-colored vector icon, independent of font glyph metrics. */
-    private class SearchIcon(context: Context) : TextView(context) {
-        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val d = resources.displayMetrics.density
-            val centerX = width / 2f
-            val centerY = height / 2f
-            iconPaint.color = currentTextColor
-            iconPaint.strokeWidth = 2f * d
-            canvas.drawCircle(centerX - 2.5f * d, centerY - 2.5f * d, 7f * d, iconPaint)
-            canvas.drawLine(centerX + 2.5f * d, centerY + 2.5f * d,
-                centerX + 9f * d, centerY + 9f * d, iconPaint)
-        }
+    private fun searchButton() = ImageButton(context).apply {
+        contentDescription = "Search"
+        minimumWidth = dp(48)
+        minimumHeight = dp(48)
+        scaleType = ImageView.ScaleType.CENTER
+        setImageResource(R.drawable.ic_picker_search)
+        setColorFilter(tokens.primaryText)
+        isFocusable = true
+        isClickable = true
+        setOnClickListener { if (!closed) startSearch(currentMode) }
+        setButtonAppearance(this, false)
     }
 
-    private fun setButtonAppearance(button: TextView, selected: Boolean) {
+    private fun setButtonAppearance(button: View, selected: Boolean) {
         button.isSelected = selected
-        button.setTextColor(if (selected) tokens.selectedText else tokens.primaryText)
+        if (button is TextView) button.setTextColor(if (selected) tokens.selectedText else tokens.primaryText)
         val radius = dp(NativeUiTokens.controlCornerDp).toFloat()
         val ripple = RippleDrawable(
             ColorStateList.valueOf(tokens.pressedSurface),
