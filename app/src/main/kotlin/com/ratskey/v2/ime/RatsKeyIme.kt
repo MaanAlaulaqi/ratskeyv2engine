@@ -30,6 +30,7 @@ import com.ratskey.v2.data.SymbolRecents
 import com.ratskey.v2.data.SymbolEntry
 import com.ratskey.v2.ui.KeyboardDisplayBar
 import com.ratskey.v2.ui.KeyboardTypography
+import com.ratskey.v2.ui.NativeUiTokens
 import com.ratskey.v2.ui.SetupActivity
 import com.ratskey.v2.ui.SymbolPicker
 import com.ratskey.v2.ui.ThemeSurface
@@ -52,6 +53,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private val feedbackListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "key_sound" || key == "key_vibration") refreshFeedback()
+            if (key == "keyboard_height_dp" && ::keyboard.isInitialized)
+                keyboard.post { keyboard.requestedHeightDp = prefs.getInt("keyboard_height_dp", 0) }
             if (TypingPreferences.isPreference(key) && ::session.isInitialized)
                 session.updateTypingPreferences(TypingPreferences.read(prefs))
             if (KeyboardTypography.isPreference(key) && ::keyboard.isInitialized) {
@@ -87,10 +90,18 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private var resultQuery: String? = null
     private val emotes by lazy { EmoteCatalog(this) }
     private val recents by lazy { SymbolRecents(this) }
-    private val searchPipeline by lazy { GroupedSymbolSearch(this) { emotes.page(it, 0, 48) } }
+    private val searchPipeline by lazy { GroupedSymbolSearch(this) { q, offset, count -> emotes.page(q, offset, count) } }
     private var searchUsed = false
     private var languageAtSearch: Language? = null
+    private var layoutAtSearch: String? = null
+    private var hostSessionLanguageCode: String? = null
     private var settleScheduled = false
+    private val settleAction = Runnable { settleUi() }
+    private var selectionScheduled = false
+    private val selectionAction = Runnable {
+        selectionScheduled = false
+        applySelection()
+    }
     private var pickerHeight = 0
     private var editorPolicy = EditorPolicy(true, false, false, false, false)
     private var candidateState = emptyList<WordCandidate>()
@@ -140,8 +151,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         keyboard = GestureKeyboardView(this, layouts, this)
         displayBar = KeyboardDisplayBar(this) { showToolsMenu() }
-        root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(48)))
+        root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
         root.addView(keyboard, LinearLayout.LayoutParams(-1, -2))
+        keyboard.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
+            if (bottom != oldBottom) {
+                activeSession?.setGeometry(keyboard.recognitionGeometry)
+                picker?.let { panel ->
+                    if (keyboard.visibility == View.VISIBLE && keyboard.height > 0) {
+                        pickerHeight = keyboard.height + displayBar.height
+                        if (panel.layoutParams.height != pickerHeight)
+                            panel.layoutParams = LinearLayout.LayoutParams(-1, pickerHeight)
+                    }
+                }
+            }
+        }
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { view, insets ->
                 view.post { fitNavigationBar(view) }
@@ -191,6 +214,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             language = next.language
             recognitionCache.warm(language)
             session.begin(attribute, language)
+            hostSessionLanguageCode = language.code
         }
         renderLayout()
         renderStrip()
@@ -199,6 +223,14 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         applySelection()
+        // A temporary IME hide may close search without a new onStartInput callback.
+        // Sync the verified current host session only once the input view is resumed.
+        if (!searching && hostSessionLanguageCode != language.code) {
+            hostShift.reset()
+            hostSymbols = 0
+            session.changeLanguage(language)
+            hostSessionLanguageCode = language.code
+        }
         renderLayout()
         renderStrip()
     }
@@ -304,7 +336,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         keyboard.theme = themes.active()
         root.background = ThemeSurface(keyboard.theme.deck, keyboard.theme.deckFill)
         refreshTypography()
-        keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:${editorPolicy.webAddress}:$symbols")
+        keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:${editorPolicy.webAddress}:$symbols:$searching")
         keyboard.refreshShiftIndicator()
         activeSession?.setGeometry(keyboard.recognitionGeometry)
         keyboard.post {
@@ -394,6 +426,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
     }
 
+    override fun sensitiveField() = editorPolicy.password
+
     override fun editingGesturesEnabled() = (searching || editorPolicy.editingGestures) && symbols == 0
 
     override fun punctuationLabel(value: Char): Char =
@@ -409,6 +443,17 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onPunctuation(value: Char) { activeSession?.punctuation(punctuationLabel(value)) }
 
     override fun onDeleteWord(bothSides: Boolean) { activeSession?.deleteWord(bothSides) }
+
+    override fun onResizeKeyboard(dy: Float): Boolean {
+        if (editorPolicy.password || !::keyboard.isInitialized) return false
+        val request = keyboard.heightRequestForDrag(dy)
+        // Upward drag is consumed even at the maximum, rather than deleting a character.
+        if (request != null) keyboard.post {
+            prefs.edit().putInt("keyboard_height_dp", request).apply()
+            keyboard.requestedHeightDp = request
+        }
+        return true
+    }
 
     override fun onTrackpadStart() = activeSession?.beginTrackpad() ?: false
 
@@ -569,7 +614,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             ThemeSurface(
                 theme.function,
                 theme.functionFill,
-                dp(9).toFloat(),
+                dp(NativeUiTokens.controlCornerDp).toFloat(),
                 theme.border,
                 dp(1).toFloat(),
             )
@@ -726,12 +771,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!::keyboard.isInitialized) return
         val next = selection.current()
         if (next.language.code == language.code && next.layout == layoutOverride) return
+        if (keyboard.hasActiveInteraction) {
+            if (!selectionScheduled) {
+                selectionScheduled = true
+                keyboard.postDelayed(selectionAction, 16)
+            }
+            return
+        }
         dismissPopup()
         if (!searching) closePicker()
         keyboard.resetTouches()
         symbols = 0
         shift.reset()
         activeSession?.changeLanguage(next.language)
+        if (!searching) hostSessionLanguageCode = next.language.code
         language = next.language
         layoutOverride = next.layout
         recognitionCache.warm(language)
@@ -756,11 +809,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 setBackgroundDrawable(
                     android.graphics.drawable.GradientDrawable().apply {
                         setColor(keyboard.theme.deck)
-                        cornerRadius = dp(16).toFloat()
+                        cornerRadius = dp(NativeUiTokens.controlCornerDp).toFloat()
                         setStroke(dp(1), keyboard.theme.border)
                     }
                 )
-                elevation = dp(8).toFloat()
+                elevation = 0f
                 isOutsideTouchable = true
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             }
@@ -832,7 +885,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (result == TransitionResult.APPLIED) applyUiMode(before)
         if (result == TransitionResult.DEFERRED && !settleScheduled) {
             settleScheduled = true
-            keyboard.postDelayed(::settleUi, 16)
+            keyboard.postDelayed(settleAction, 16)
         }
     }
 
@@ -841,7 +894,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!::keyboard.isInitialized) return
         if (keyboard.hasActiveInteraction) {
             settleScheduled = true
-            keyboard.postDelayed(::settleUi, 16)
+            keyboard.postDelayed(settleAction, 16)
             return
         }
         val before = ui.state.mode
@@ -866,6 +919,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 }
                 picker?.refreshCollections()
                 picker?.visibility = View.VISIBLE
+                keyboard.clearVirtualKeyFocus()
                 keyboard.visibility = View.GONE
                 displayBar.visibility = View.GONE
             }
@@ -901,6 +955,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private fun beginSearch() {
         if (querySession != null) return
         languageAtSearch = language
+        layoutAtSearch = layoutOverride
         queryShift.reset()
         querySymbols = 0
         queryCandidates = emptyList()
@@ -949,12 +1004,16 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         searchGroups = emptyList()
         resultQuery = null
         searchPending = false
-        if (updateHostLanguage && languageAtSearch?.code != null && languageAtSearch?.code != language.code) {
+        if (languageAtSearch?.code != language.code || layoutAtSearch != layoutOverride) {
             hostShift.reset()
             hostSymbols = 0
+        }
+        if (updateHostLanguage && hostSessionLanguageCode != language.code) {
             session.changeLanguage(language)
+            hostSessionLanguageCode = language.code
         }
         languageAtSearch = null
+        layoutAtSearch = null
     }
 
     private fun searchQueryChanged(text: String) {
@@ -965,12 +1024,13 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         searchGroups = emptyList()
         resultQuery = null
         renderStrip()
-        searchPipeline.request(text, mode.priority) { groups ->
+        searchPipeline.request(text, mode.priority) { groups, complete ->
             if (!ui.acceptsSearch(token)) return@request
+            val append = resultQuery == text
             searchGroups = groups
             resultQuery = text
-            searchPending = false
-            renderStrip()
+            searchPending = !complete
+            renderSearchStrip(preservePosition = append)
         }
     }
 
@@ -985,12 +1045,14 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         querySession = null
         queryConnection = null
         val originalLanguage = languageAtSearch
+        val originalLayout = layoutAtSearch
         beginSearch()
         languageAtSearch = originalLanguage
+        layoutAtSearch = originalLayout
         searchQueryChanged("")
     }
 
-    private fun renderSearchStrip() {
+    private fun renderSearchStrip(preservePosition: Boolean = false) {
         val connection = queryConnection ?: return
         val epoch = ui.state.editorEpoch
         val revision = ui.state.searchRevision
@@ -1007,14 +1069,13 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 clearSearchWhenIdle(connection)
             }))
             if ((ui.state.mode as? UiMode.Searching)?.priority == SymbolSection.EMOTES && snapshot.text.isNotBlank())
-                add(KeyboardDisplayBar.Item("+ Save emote", { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text) { emotes.save(snapshot.text); if (searchUsed) searchPipeline.clear(); searchQueryChanged(snapshot.text) } }))
+                add(KeyboardDisplayBar.Item("+ Save emote", { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text && !keyboard.hasActiveInteraction) { emotes.save(snapshot.text); if (searchUsed) searchPipeline.clear(); searchQueryChanged(snapshot.text) } }))
             if (queryCandidates.isNotEmpty()) {
                 add(KeyboardDisplayBar.Item("Words", {}, false, sectionHeading = true))
                 queryCandidates.forEach { candidate ->
-                    add(KeyboardDisplayBar.Item(candidate.word, { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text) querySession?.choose(candidate) }))
+                    add(KeyboardDisplayBar.Item(candidate.word, { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text && !keyboard.hasActiveInteraction) querySession?.choose(candidate) }))
                 }
             }
-            if (searchPending) add(KeyboardDisplayBar.Item("Searching…", {}, false))
             searchGroups.takeIf { resultQuery == snapshot.text }.orEmpty().forEach { group ->
                 add(KeyboardDisplayBar.Item(group.section.mode.replaceFirstChar { it.uppercase() }, {}, false, sectionHeading = true))
                 if (group.entries.isEmpty())
@@ -1027,10 +1088,23 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                         }
                     }, description = entry.description))
                 }
+                if (group.hasMore && !searchPending) add(KeyboardDisplayBar.Item("More ${group.section.mode}", {
+                    if (queryConnection === connection && ui.state.searchRevision == revision &&
+                        connection.text == snapshot.text) {
+                        searchPipeline.more(snapshot.text, group) { next ->
+                            if (queryConnection === connection && ui.state.searchRevision == revision &&
+                                connection.text == snapshot.text) {
+                                searchGroups = searchGroups.map { if (it.section == next.section) next else it }
+                                renderSearchStrip(preservePosition = true)
+                            }
+                        }
+                    }
+                }))
             }
+            if (searchPending) add(KeyboardDisplayBar.Item("Searching…", {}, false))
         }
         displayBar.appearance(keyboard.theme, keyboard.typography)
-        displayBar.render(KeyboardDisplayBar.Mode.SEARCH, items)
+        displayBar.render(KeyboardDisplayBar.Mode.SEARCH, items, preservePosition)
     }
 
     private fun removePicker() {
@@ -1043,6 +1117,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     private fun closePicker(updateHostLanguage: Boolean = true) {
+        if (::keyboard.isInitialized) keyboard.removeCallbacks(settleAction)
+        settleScheduled = false
         ui.request(UiEvent.Close)
         if (querySession != null) endSearch(updateHostLanguage)
         removePicker()

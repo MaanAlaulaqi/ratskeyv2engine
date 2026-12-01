@@ -57,21 +57,10 @@ data class NativeUiTokens(
         private val white = 0xffffffff.toInt()
 
         /**
-         * Original near-black preset. Adding it to the profile list should be opt-in:
-         * do not replace existing named presets, silently select it or overwrite custom profiles.
+         * Original near-black preset. Existing named/custom profiles remain unchanged;
+         * the theme store owns initial selection and migration.
          */
-        fun nearBlackTheme() = KeyboardTheme(
-            name = "Carbon",
-            deck = 0xff0c0c0e.toInt(),
-            key = 0xff18181b.toInt(),
-            function = 0xff252529.toInt(),
-            text = 0xfff5f5f6.toInt(),
-            accent = 0xffbcbcc3.toInt(),
-            border = 0xff35353b.toInt(),
-            gradientEnd = 0xff18181b.toInt(),
-            gradient = "Solid",
-            pressed = 0xff48484f.toInt(),
-        )
+        fun nearBlackTheme() = KeyboardTheme.carbon()
 
         fun from(
             theme: KeyboardTheme,
@@ -79,7 +68,9 @@ data class NativeUiTokens(
         ): NativeUiTokens {
             val deck = composite(theme.deck, black)
             val muted = mix(composite(theme.text, deck), deck, 0.70)
-            val selected = theme.accent
+            // Keep selected chips subordinate to content, even with a bright theme accent.
+            // The accent remains available for text/outline, and original theme colors stay intact.
+            val selected = mix(composite(theme.accent, deck), deck, 0.26)
             return NativeUiTokens(
                 background = theme.deck,
                 backgroundFill = theme.deckFill,

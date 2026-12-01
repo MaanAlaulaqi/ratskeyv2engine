@@ -3,6 +3,10 @@ package com.ratskey.v2.ui
 import android.app.AlertDialog
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.widget.*
 import com.ratskey.v2.data.ThemeStore
@@ -12,10 +16,16 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
     val density = context.resources.displayMetrics.density
     fun dp(v: Int) = (v * density).toInt()
     val theme = ThemeStore(context).active()
+    val chrome = NativeUiTokens.from(NativeUiTokens.nearBlackTheme())
+    fun surface(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(NativeUiTokens.controlCornerDp).toFloat()
+    }
     var draft = KeyboardTypography.read(prefs)
     val content =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(chrome.contentSurface)
             setPadding(dp(16), dp(8), dp(16), dp(16))
         }
     val sample =
@@ -64,6 +74,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
         val title =
             TextView(context).apply {
                 text = "$name · ${read()} sp"
+                setTextColor(chrome.primaryText)
                 setPadding(0, dp(12), 0, 0)
             }
         content.addView(title)
@@ -72,6 +83,9 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
                 this.max = max - min
                 progress = read() - min
                 contentDescription = name
+                progressTintList = ColorStateList.valueOf(chrome.highlightText)
+                progressBackgroundTintList = ColorStateList.valueOf(chrome.controlSurface)
+                thumbTintList = ColorStateList.valueOf(chrome.primaryText)
                 setOnSeekBarChangeListener(
                     object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(
@@ -110,6 +124,12 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
         Button(context).apply {
             text = "Reset defaults"
             isAllCaps = false
+            minHeight = dp(48)
+            setTextColor(chrome.primaryText)
+            background = RippleDrawable(ColorStateList.valueOf(chrome.pressedSurface),
+                surface(chrome.controlSurface), null)
+            elevation = 0f
+            stateListAnimator = null
             setOnClickListener {
                 draft = KeyboardTypography()
                 updates.forEach { it() }
@@ -118,7 +138,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
         }
     )
     redraw()
-    AlertDialog.Builder(context)
+    val dialog = AlertDialog.Builder(context)
         .setTitle("Keyboard text size")
         .setView(ScrollView(context).apply { addView(content) })
         .setNegativeButton("Cancel", null)
@@ -127,4 +147,9 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
             onSaved()
         }
         .show()
+    dialog.window?.setBackgroundDrawable(
+        InsetDrawable(surface(chrome.contentSurface), dp(16), dp(8), dp(16), dp(8))
+    )
+    listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE)
+        .forEach { dialog.getButton(it)?.setTextColor(chrome.highlightText) }
 }

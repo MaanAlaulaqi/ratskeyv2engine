@@ -110,9 +110,14 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
         }
     }
 
-    fun render(nextMode: Mode, items: List<Item>) {
+    fun render(nextMode: Mode, items: List<Item>, preservePosition: Boolean = false) {
         val palette = theme ?: return
         if (mode != nextMode) {
+            if (mode == Mode.SEARCH) {
+                // Recycled views must not retain transient query text or click closures.
+                pool.forEach(::scrubCell)
+                previousLabels = emptyList()
+            }
             tools.removeAllViews()
             suggestions.removeAllViews()
             searchPrefix.removeAllViews()
@@ -136,7 +141,7 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             }
             val params = cell.layoutParams as? LayoutParams ?: LayoutParams(-2, -1)
             val width = when {
-                pinned && index == 0 -> dp(66)
+                pinned && index == 0 -> dp(76)
                 pinned -> dp(118)
                 mode == Mode.TOOLS -> 0
                 else -> -2
@@ -166,9 +171,9 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             cell.separatorColor = palette.border
             cell.separator = index != items.lastIndex
             cell.setPadding(
-                dp(if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
+                dp(if (pinned) 4 else if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
                 0,
-                dp(if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
+                dp(if (pinned) 4 else if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
                 0,
             )
             cell.minWidth = if (mode == Mode.CANDIDATES) dp(56) else if (mode == Mode.SEARCH && !pinned) dp(44) else 0
@@ -180,10 +185,20 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             cell.visibility = View.VISIBLE
             cell.invalidate()
         }
-        for (i in items.size until pool.size) pool[i].visibility = View.GONE
+        for (i in items.size until pool.size) {
+            if (mode == Mode.SEARCH) scrubCell(pool[i])
+            pool[i].visibility = View.GONE
+        }
         val labels = if (mode == Mode.SEARCH) items.drop(2).map { it.label } else items.map { it.label }
-        if (labels != previousLabels) scroll.scrollTo(0, 0)
+        if (!preservePosition && labels != previousLabels) scroll.scrollTo(0, 0)
         previousLabels = labels
+    }
+
+    private fun scrubCell(cell: Cell) {
+        cell.text = ""
+        cell.contentDescription = null
+        cell.setOnClickListener(null)
+        cell.isClickable = false
     }
 
     private fun readableAccent(theme: KeyboardTheme): Int {

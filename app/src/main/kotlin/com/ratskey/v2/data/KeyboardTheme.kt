@@ -18,10 +18,39 @@ data class KeyboardTheme(
     val deckFill: ThemeFill = ThemeFill.solid(deck),
     val keyFill: ThemeFill = ThemeFill.legacy(key, gradientEnd, gradient),
     val functionFill: ThemeFill = ThemeFill.legacy(function, gradientEnd, gradient),
-)
+) {
+    companion object {
+        /** Original near-black native palette; no change to existing profile definitions. */
+        fun carbon() = KeyboardTheme(
+            name = "Carbon",
+            deck = 0xff0c0c0e.toInt(),
+            key = 0xff18181b.toInt(),
+            function = 0xff252529.toInt(),
+            text = 0xfff5f5f6.toInt(),
+            accent = 0xffbcbcc3.toInt(),
+            border = 0xff35353b.toInt(),
+            gradientEnd = 0xff18181b.toInt(),
+            gradient = "Solid",
+            pressed = 0xff48484f.toInt(),
+        )
+    }
+}
+
+internal object ThemeSelectionDefaults {
+    fun initialName(freshInstall: Boolean, emptyPreferences: Boolean, carbonAvailable: Boolean) =
+        if (freshInstall && emptyPreferences && carbonAvailable) "Carbon" else "Graphite"
+}
 
 class ThemeStore(context: Context) {
     private val prefs = context.getSharedPreferences("keyboard_themes", Context.MODE_PRIVATE)
+
+    @Suppress("DEPRECATION")
+    private val freshInstall by lazy {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            info.firstInstallTime > 0L && info.firstInstallTime == info.lastUpdateTime
+        }.getOrDefault(false)
+    }
 
     private fun color(value: String) = Color.parseColor(value)
 
@@ -73,6 +102,7 @@ class ThemeStore(context: Context) {
             ),
         ) +
             listOf(
+                KeyboardTheme.carbon(),
                 palette(
                     "Awareness",
                     "#2c242a",
@@ -196,7 +226,14 @@ class ThemeStore(context: Context) {
         )
 
     fun active(): KeyboardTheme {
-        val name = prefs.getString("active", presets.first().name)
+        // Persist an initial choice so future upgrades do not reinterpret a fresh-install default.
+        // Existing installs with no explicit theme selection retain Graphite; existing custom
+        // profiles named Carbon continue to shadow the optional preset.
+        val name = prefs.getString("active", null) ?: ThemeSelectionDefaults.initialName(
+            freshInstall,
+            prefs.all.isEmpty(),
+            presets.any { it.name == "Carbon" },
+        ).also { prefs.edit().putString("active", it).apply() }
         return profiles().firstOrNull { it.name == name } ?: presets.first()
     }
 

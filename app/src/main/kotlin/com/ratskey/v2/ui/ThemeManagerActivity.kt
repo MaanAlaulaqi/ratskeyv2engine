@@ -2,8 +2,11 @@ package com.ratskey.v2.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -25,6 +28,8 @@ class ThemeManagerActivity : Activity() {
     private var mode = 0
     private var role = 0
     private val previewTabs = mutableListOf<Button>()
+    // Application chrome stays coherent independently of the draft/active keyboard colors.
+    private val chrome by lazy { NativeUiTokens.from(NativeUiTokens.nearBlackTheme()) }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
@@ -36,7 +41,7 @@ class ThemeManagerActivity : Activity() {
             isBaselineAligned = false
         }
 
-    private fun surface(color: Int, radius: Int = 12) =
+    private fun surface(color: Int, radius: Int = NativeUiTokens.controlCornerDp) =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
@@ -46,7 +51,7 @@ class ThemeManagerActivity : Activity() {
         TextView(this).apply {
             text = value
             textSize = size
-            setTextColor(0xfff2f5f9.toInt())
+            setTextColor(chrome.primaryText)
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
@@ -56,23 +61,39 @@ class ThemeManagerActivity : Activity() {
             isAllCaps = false
             textSize = 15f
             minHeight = dp(48)
-            setTextColor(Color.WHITE)
-            background = surface(0xff303b4b.toInt())
+            setTextColor(chrome.primaryText)
+            background = controlSurface(false)
+            elevation = 0f
+            stateListAnimator = null
             setOnClickListener { click() }
             layoutParams =
                 LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(2), dp(3), dp(2), dp(3)) }
         }
 
+    private fun controlSurface(selected: Boolean): RippleDrawable {
+        val shape = surface(if (selected) chrome.selectedSurface else chrome.contentSurface)
+        if (selected) shape.setStroke(dp(1), chrome.highlightText)
+        return RippleDrawable(ColorStateList.valueOf(chrome.pressedSurface), shape, null)
+    }
+
+    private fun styleDialog(dialog: AlertDialog) {
+        dialog.window?.setBackgroundDrawable(
+            InsetDrawable(surface(chrome.contentSurface), dp(16), dp(8), dp(16), dp(8))
+        )
+        listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)
+            .forEach { dialog.getButton(it)?.setTextColor(chrome.highlightText) }
+    }
+
     private fun header(title: String, subtitle: String) {
         root.addView(text(title, 25f))
-        root.addView(text(subtitle, 14f).apply { setTextColor(0xff9edbd4.toInt()) })
+        root.addView(text(subtitle, 14f).apply { setTextColor(chrome.mutedText) })
     }
 
     private fun frame() {
         root =
             column().apply {
                 setPadding(dp(12), dp(10), dp(12), dp(12))
-                setBackgroundColor(0xff141820.toInt())
+                setBackgroundColor(chrome.background)
             }
         if (android.os.Build.VERSION.SDK_INT >= 30)
             root.setOnApplyWindowInsetsListener { v, insets ->
@@ -121,10 +142,13 @@ class ThemeManagerActivity : Activity() {
     }
 
     private fun section(label: String) {
+        body.addView(View(this).apply { setBackgroundColor(chrome.border) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(6) })
         body.addView(
             text(label, 18f).apply {
-                setTextColor(0xff9edbd4.toInt())
+                setTextColor(chrome.primaryText)
                 setTypeface(null, Typeface.BOLD)
+                if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
             }
         )
     }
@@ -151,7 +175,7 @@ class ThemeManagerActivity : Activity() {
     private fun profileRow(theme: KeyboardTheme, custom: Boolean) {
         val line =
             row().apply {
-                background = surface(0xff232c38.toInt())
+                background = controlSurface(false)
                 setPadding(dp(10), dp(6), dp(10), dp(6))
             }
         val palette = row()
@@ -168,6 +192,7 @@ class ThemeManagerActivity : Activity() {
         )
         line.addView(text("›", 22f))
         line.minimumHeight = dp(60)
+        line.isFocusable = true
         line.contentDescription =
             theme.name + if (store.active().name == theme.name) ", active profile" else ", profile"
         line.setOnClickListener { options(theme, custom) }
@@ -203,10 +228,10 @@ class ThemeManagerActivity : Activity() {
                                 store.delete(theme.name)
                                 renderLibrary()
                             }
-                            .show()
+                            .show().also(::styleDialog)
                 }
             }
-            .show()
+            .show().also(::styleDialog)
     }
 
     private fun duplicate(theme: KeyboardTheme, edit: Boolean) {
@@ -238,6 +263,7 @@ class ThemeManagerActivity : Activity() {
                 .setPositiveButton("Save", null)
                 .create()
         dialog.show()
+        styleDialog(dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             runCatching { apply(input.text.toString().trim()) }
                 .onSuccess { dialog.dismiss() }
@@ -386,8 +412,8 @@ class ThemeManagerActivity : Activity() {
     private fun showPreview() {
         previewTabs.forEachIndexed { i, button ->
             button.isSelected = i == mode
-            button.background = surface(if (i == mode) 0xff9edbd4.toInt() else 0xff303b4b.toInt())
-            button.setTextColor(if (i == mode) 0xff141820.toInt() else Color.WHITE)
+            button.background = controlSurface(i == mode)
+            button.setTextColor(if (i == mode) chrome.selectedText else chrome.primaryText)
         }
         keyboard?.visibility = if (mode == 0) View.VISIBLE else View.GONE
         sample?.visibility = if (mode == 0) View.GONE else View.VISIBLE
@@ -412,7 +438,7 @@ class ThemeManagerActivity : Activity() {
                         refreshPreview()
                         renderControls()
                     }
-                    .show()
+                    .show().also(::styleDialog)
             }
         )
         body.addView(
@@ -425,7 +451,7 @@ class ThemeManagerActivity : Activity() {
                         refreshPreview()
                         renderControls()
                     }
-                    .show()
+                    .show().also(::styleDialog)
             }
         )
         section("Color roles")
@@ -433,7 +459,7 @@ class ThemeManagerActivity : Activity() {
             val line = row()
             line.addView(
                 View(this).apply {
-                    background = surface(value(i), 6).apply { setStroke(dp(1), 0xff64748b.toInt()) }
+                    background = surface(value(i), 6).apply { setStroke(dp(1), chrome.mutedText) }
                 },
                 LinearLayout.LayoutParams(dp(34), dp(30)),
             )
@@ -480,7 +506,7 @@ class ThemeManagerActivity : Activity() {
                         renderControls()
                     }
                     .setNegativeButton("Cancel", null)
-                    .show()
+                    .show().also(::styleDialog)
             }
         )
         if (current.mode == FillMode.SOLID) return
@@ -564,6 +590,9 @@ class ThemeManagerActivity : Activity() {
                 contentDescription = label
                 this.max = max - min
                 progress = current - min
+                progressTintList = ColorStateList.valueOf(chrome.highlightText)
+                progressBackgroundTintList = ColorStateList.valueOf(chrome.controlSurface)
+                thumbTintList = ColorStateList.valueOf(chrome.primaryText)
                 setOnSeekBarChangeListener(
                     object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(
@@ -598,7 +627,7 @@ class ThemeManagerActivity : Activity() {
             .setTitle("Discard unsaved changes?")
             .setNegativeButton("Keep editing", null)
             .setPositiveButton("Discard") { _, _ -> renderLibrary() }
-            .show()
+            .show().also(::styleDialog)
     }
 
     @Deprecated("Uses platform back for legacy API support")

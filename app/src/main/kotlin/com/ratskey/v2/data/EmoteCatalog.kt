@@ -7,8 +7,11 @@ import java.util.Locale
 class EmoteCatalog(context: Context) {
     private val preferences = context.getSharedPreferences("emotes", Context.MODE_PRIVATE)
 
+    internal fun customSnapshot(): Set<String> =
+        preferences.getStringSet("custom", emptySet()).orEmpty().toSet()
+
     fun page(query: String, offset: Int = 0, count: Int = 144): List<SymbolEntry> =
-        entries(query, preferences.getStringSet("custom", emptySet()).orEmpty())
+        entries(query, customSnapshot())
             .drop(offset.coerceAtLeast(0)).take(count.coerceAtLeast(0))
 
     /** Save only from an explicitly labeled user action; never from ordinary query typing. */

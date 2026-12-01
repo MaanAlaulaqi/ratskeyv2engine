@@ -59,6 +59,10 @@ class GestureKeyboardView(
 
         fun onDeleteWord(bothSides: Boolean) {}
 
+        fun onResizeKeyboard(dy: Float): Boolean = false
+
+        fun sensitiveField(): Boolean = false
+
         fun onTrackpadStart(): Boolean = false
 
         fun onTrackpadMove(dx: Float, dy: Float): Boolean = false
@@ -97,6 +101,46 @@ class GestureKeyboardView(
     private var symbolTarget: PositionedKey? = null
     val isSymbolDragActive: Boolean
         get() = symbolDrag != null
+
+    private val virtualKeysDelegate = lazy {
+        KeyboardAccessibilityProvider(
+            this,
+            keys = { display?.keys.orEmpty() },
+            label = { key -> KeyboardAccessibilityProvider.accessibleLabel(
+                key, label(key, events.capital()), events.shiftMode().name.lowercase()) },
+            canActivate = { !hasActiveInteraction },
+            click = { key ->
+                if (hasActiveInteraction) false else {
+                    events.onFeedback(FeedbackEvent.KEY)
+                    if (key.spec.code in setOf(-1, -2, -6)) events.onModifier(key.spec.code)
+                    else events.onBatch(TouchBatch(listOf(KeyTap(key, events.capital(), null)), emptyList(), false))
+                    true
+                }
+            },
+            sensitive = { events.sensitiveField() },
+            canLongClick = { key ->
+                key.spec.code in setOf(-5, -120, 10) || events.secondaryHint(key, events.capital()) != null
+            },
+            longClick = { key ->
+                if (hasActiveInteraction) false
+                else if (key.spec.code == -5 && events.editingGesturesEnabled()) {
+                    events.onDeleteWord(false)
+                    true
+                } else events.onLongPress(key, events.capital())
+            },
+        )
+    }
+    private val virtualKeys by virtualKeysDelegate
+    private var lastAccessibleShift: ShiftMode? = null
+
+    override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider = virtualKeys
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        virtualKeys.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+
+    fun clearVirtualKeyFocus() {
+        if (virtualKeysDelegate.isInitialized()) virtualKeys.clearVirtualFocus()
+    }
 
     private val session = MultiTouchSession()
     private val active = LinkedHashMap<Int, Pointer>()
@@ -145,10 +189,46 @@ class GestureKeyboardView(
                 }
             if (stateDescription != next) stateDescription = next
         }
+        val current = events.shiftMode()
+        if (lastAccessibleShift != current) {
+            lastAccessibleShift = current
+            if (virtualKeysDelegate.isInitialized()) virtualKeys.labelsChanged()
+        }
         invalidate()
     }
 
     private val density = resources.displayMetrics.density
+    var requestedHeightDp = context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
+        .getInt("keyboard_height_dp", 0)
+        set(value) {
+            val next = value.coerceAtLeast(0)
+            if (field == next) return
+            field = next
+            requestLayout()
+        }
+    private var deferredHeightLayout = false
+
+    private fun screenBudget(): Int = KeyboardHeightPolicy.screenBudgetPx(
+        resources.displayMetrics.heightPixels,
+        resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+        (NativeUiTokens.toolbarHeightDp * density).roundToInt(),
+    )
+
+    fun heightRequestForDrag(dy: Float): Int? {
+        val rows = layouts.rowCount(displayName)
+        val requested = KeyboardHeightPolicy.requestedFromDrag(height, dy, density, rows, screenBudget())
+        val resolved = KeyboardHeightPolicy.rowHeightPx(requested, density, rows, rowHeight, screenBudget())
+        return requested.takeIf { resolved * rows > height }
+    }
+
+    private fun retryHeightLayout() {
+        deferredHeightLayout = false
+        if (!isAttachedToWindow) return
+        if (hasActiveInteraction) {
+            deferredHeightLayout = true
+            postDelayed(::retryHeightLayout, 16)
+        } else requestLayout()
+    }
     var theme: KeyboardTheme = ThemeStore(context).active()
         set(value) {
             if (field == value) return
@@ -215,10 +295,23 @@ class GestureKeyboardView(
                 android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val minHeight = ((if (portrait) 1.45f else 1.14f) * dpi / 4).toInt()
         val maxHeight = (metrics.heightPixels * (if (portrait) 0.45f else 0.53f) / 4).toInt()
-        rowHeight =
+        val automaticRowHeight = minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
+        val nextRowHeight =
             previewHeightDp?.let {
                 (it * density / layouts.rowCount(displayName)).roundToInt().coerceAtLeast(1)
-            } ?: minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
+            } ?: KeyboardHeightPolicy.rowHeightPx(requestedHeightDp, density,
+                layouts.rowCount(displayName), automaticRowHeight, screenBudget())
+        // A preference change must not invalidate live gesture geometry between DOWN and UP.
+        // Defer only the new height, not an actual rotation or a requested layout switch.
+        if (display != null && builtWidth == width && builtDisplay == displayName &&
+            builtAlpha == alphaName && hasActiveInteraction && nextRowHeight != rowHeight) {
+            if (!deferredHeightLayout) {
+                deferredHeightLayout = true
+                postDelayed(::retryHeightLayout, 16)
+            }
+            return
+        }
+        rowHeight = nextRowHeight
         if (
             builtWidth == width &&
                 builtHeight == rowHeight &&
@@ -234,10 +327,11 @@ class GestureKeyboardView(
         builtDisplay = displayName
         builtAlpha = alphaName
         rebuildVisuals()
+        if (virtualKeysDelegate.isInitialized()) virtualKeys.layoutChanged()
     }
 
     private fun rebuildVisuals() {
-        val gap = density * 2
+        val gap = density * 1.5f
         val board =
             RectF(
                 0f,
@@ -364,8 +458,8 @@ class GestureKeyboardView(
                 4 * density,
                 width - 4 * density,
                 height - 4 * density,
-                12 * density,
-                12 * density,
+                NativeUiTokens.controlCornerDp * density,
+                NativeUiTokens.controlCornerDp * density,
                 paint,
             )
             paint.color = theme.text
@@ -379,6 +473,7 @@ class GestureKeyboardView(
             )
             return
         }
+        val focusedKey = if (virtualKeysDelegate.isInitialized()) virtualKeys.focusedKey else null
         for (visual in visualKeys) {
             val key = visual.key
             val pressed =
@@ -391,23 +486,29 @@ class GestureKeyboardView(
                 }
             paint.style = Paint.Style.FILL
             val rect = visual.rect
-            canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+            canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
             if (!pressed && visual.shader != null) {
                 paint.shader = visual.shader
                 paint.color = Color.WHITE
-                canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+                canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
                 paint.shader = null
             }
             val shiftKey = key.spec.code == -1
             val shiftMode = if (shiftKey) events.shiftMode() else ShiftMode.OFF
             if (shiftKey && shiftMode == ShiftMode.LOCKED) {
                 paint.color = ShiftIndicator.LOCKED_OVERLAY
-                canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+                canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
             }
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = density * .7f
             paint.color = theme.border
-            canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+            canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
+            if (key === focusedKey) {
+                paint.strokeWidth = density * 2
+                paint.color = theme.accent
+                canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density,
+                    NativeUiTokens.keyVisualCornerDp * density, paint)
+            }
             paint.style = Paint.Style.FILL
             paint.color = theme.text
             paint.textAlign = Paint.Align.CENTER
@@ -642,6 +743,8 @@ class GestureKeyboardView(
                     if (EditingGestures.deletesWord(dx, dy, unit)) {
                         pointer.consumed = true
                         events.onDeleteWord(true)
+                    } else if (KeyboardHeightPolicy.isResizeDrag(dx, dy, unit) && events.onResizeKeyboard(dy)) {
+                        pointer.consumed = true
                     }
                 46 -> {
                     val value = EditingGestures.punctuation(dx, dy, unit)
@@ -767,6 +870,7 @@ class GestureKeyboardView(
     }
 
     override fun onDetachedFromWindow() {
+        clearVirtualKeyFocus()
         resetTouches()
         super.onDetachedFromWindow()
     }

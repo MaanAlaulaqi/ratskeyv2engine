@@ -3,6 +3,7 @@ package com.ratskey.v2.ui
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
@@ -43,6 +44,8 @@ class SymbolPicker(
         val results = IncrementalResults<SymbolEntry>(144)
         var firstPosition = 0
         var firstTop = 0
+        var filterScroll = 0
+        var restorePending = false
         var started = false
         var status = ""
     }
@@ -51,6 +54,7 @@ class SymbolPicker(
     private val main = Handler(Looper.getMainLooper())
     private val catalog = SymbolCatalog(context.applicationContext)
     private val emotes = EmoteCatalog(context)
+    private var knownCustomEmotes = emotes.customSnapshot()
     private val recents = SymbolRecents(context)
     private val preferences = context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
     private val tokens = NativeUiTokens.from(theme)
@@ -94,8 +98,9 @@ class SymbolPicker(
         clipToPadding = false
         isVerticalScrollBarEnabled = false
         setOnItemClickListener { _, _, position, _ ->
+            val selectedMode = currentMode
             entries.getOrNull(position)?.let { entry ->
-                if (!closed && insert(entry.text)) recents.record(currentMode, entry)
+                if (!closed && insert(entry.text)) recents.record(selectedMode, entry)
             }
         }
         setOnItemLongClickListener { _, _, position, _ -> details(position) }
@@ -173,7 +178,8 @@ class SymbolPicker(
         })
         addView(grid, LayoutParams(-1, 0, 1f))
         // A one-line detail/status area remains fixed; details never alter grid or outer height.
-        addView(terminalStatus, LayoutParams(-1, dp(24)))
+        addView(terminalStatus, LayoutParams(-1,
+            dp((24 * resources.configuration.fontScale.coerceAtLeast(1f)).roundToInt())))
         rebuildFilters()
         load(state)
     }
@@ -210,13 +216,21 @@ class SymbolPicker(
     private fun setButtonAppearance(button: TextView, selected: Boolean) {
         button.isSelected = selected
         button.setTextColor(if (selected) tokens.selectedText else tokens.primaryText)
-        button.background = RippleDrawable(
+        val radius = dp(NativeUiTokens.controlCornerDp).toFloat()
+        val ripple = RippleDrawable(
             ColorStateList.valueOf(tokens.pressedSurface),
-            if (selected) ThemeSurface(tokens.selectedSurface, ThemeFill.solid(tokens.selectedSurface),
-                dp(NativeUiTokens.controlCornerDp).toFloat()) else null,
-            ThemeSurface(tokens.controlSurface, ThemeFill.solid(tokens.controlSurface),
-                dp(NativeUiTokens.controlCornerDp).toFloat()),
+            if (selected) ThemeSurface(
+                tokens.selectedSurface,
+                ThemeFill.solid(tokens.selectedSurface),
+                radius,
+                tokens.highlightText,
+                dp(NativeUiTokens.borderDp).toFloat(),
+            ) else null,
+            ThemeSurface(tokens.controlSurface, ThemeFill.solid(tokens.controlSurface), radius),
         )
+        // Paint a smaller chip without reducing the control's accessible 48dp hit area.
+        button.background = InsetDrawable(ripple, dp(2), dp(4), dp(2), dp(4))
+        button.setPadding(dp(8), 0, dp(8), 0)
     }
 
     private fun updateTabs() {
@@ -267,10 +281,11 @@ class SymbolPicker(
         if (closed || mode == currentMode || mode !in states) return
         selectingTab = true
         rememberScroll(state)
+        state.filterScroll = (filters.parent as? HorizontalScrollView)?.scrollX ?: 0
         currentMode = mode
         onSectionChanged(mode)
         updateTabs()
-        rebuildFilters()
+        rebuildFilters(restoreTabScroll = true)
         updateGridMetrics(width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
         terminalStatus.text = state.status
         if (!state.started) load(state)
@@ -294,8 +309,8 @@ class SymbolPicker(
         filters.addView(control, LayoutParams(-2, -1))
     }
 
-    private fun rebuildFilters() {
-        ++filterGeneration
+    private fun rebuildFilters(restoreTabScroll: Boolean = false) {
+        val generation = ++filterGeneration
         filters.removeAllViews()
         when (currentMode) {
             "emoji" -> {
@@ -324,7 +339,15 @@ class SymbolPicker(
                 filterButton("Frequent", "frequent")
             }
         }
-        (filters.parent as? HorizontalScrollView)?.scrollTo(0, 0)
+        val tab = state
+        val scroller = filters.parent as? HorizontalScrollView
+        scroller?.post {
+            if (closed || state !== tab || generation != filterGeneration) return@post
+            val selected = (0 until filters.childCount)
+                .map { filters.getChildAt(it) }.firstOrNull { it.isSelected }
+            val position = if (restoreTabScroll) tab.filterScroll else selected?.left ?: 0
+            scroller.scrollTo(position, 0)
+        }
     }
 
     private fun showBlocks() {
@@ -340,36 +363,38 @@ class SymbolPicker(
                 filters.removeAllViews()
                 filters.addView(button("Back") { rebuildFilters() }, LayoutParams(-2, -1))
                 blocks.getOrDefault(emptyList()).forEach { block -> filterButton(block, "block:$block") }
+                (filters.parent as? HorizontalScrollView)?.scrollTo(0, 0)
             }
         }
     }
 
-    private fun load(tab: TabState) {
+    private fun load(tab: TabState, preservePosition: Boolean = false) {
         if (closed) return
+        if (preservePosition && state === tab) rememberScroll(tab)
         tab.results.reset()
-        tab.firstPosition = 0
-        tab.firstTop = 0
+        if (!preservePosition) {
+            tab.firstPosition = 0
+            tab.firstTop = 0
+        }
+        tab.restorePending = preservePosition
         tab.started = true
         fetchMore(tab)
         if (state === tab) {
             adapter.notifyDataSetChanged()
-            grid.setSelection(0)
+            if (!preservePosition) grid.setSelection(0)
         }
     }
 
-    /** Refresh collection views after returning from search; ordinary catalog browsing stays put. */
+    /** Refresh collection views after returning from search; unchanged catalog browsing stays put. */
     fun refreshCollections() {
         if (closed) return
-        if (state.filter == "recent" || state.filter == "frequent") load(state)
-        else if (currentMode == "emotes") {
-            // Custom emotes may have been explicitly saved during search. Preserve the position.
-            val first = grid.firstVisiblePosition
-            val top = grid.getChildAt(0)?.top ?: 0
-            val oldSize = entries.size
-            if (oldSize <= 144) {
-                load(state)
-                state.firstPosition = first
-                state.firstTop = top
+        val custom = emotes.customSnapshot()
+        val customChanged = custom != knownCustomEmotes
+        knownCustomEmotes = custom
+        states.values.forEach { tab ->
+            if (tab.started && (tab.filter == "recent" || tab.filter == "frequent" ||
+                (tab.mode == "emotes" && customChanged))) {
+                load(tab, preservePosition = true)
             }
         }
     }
@@ -404,7 +429,20 @@ class SymbolPicker(
                 } else if (result.isFailure) setStatus(tab, "Unable to load more")
                 if (state === tab) {
                     adapter.notifyDataSetChanged()
-                    if (request.offset == 0) restoreScroll(tab)
+                    if (request.offset == 0 || tab.restorePending) {
+                        if (tab.restorePending && tab.firstPosition >= tab.results.items.size &&
+                            result.getOrDefault(emptyList()).size == request.count) {
+                            fetchMore(tab)
+                        } else {
+                            restoreScroll(tab)
+                            tab.restorePending = false
+                        }
+                    }
+                } else if (tab.restorePending && tab.firstPosition >= tab.results.items.size &&
+                    result.getOrDefault(emptyList()).size == request.count) {
+                    fetchMore(tab)
+                } else {
+                    tab.restorePending = false
                 }
             }
         }

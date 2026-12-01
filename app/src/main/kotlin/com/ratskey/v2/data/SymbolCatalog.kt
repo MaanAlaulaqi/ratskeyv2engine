@@ -17,6 +17,7 @@ class SymbolCatalog(private val context: Context) : AutoCloseable {
         val text: String,
         val name: String,
         val keywords: String,
+        val search: SymbolSearchRanking.Index = SymbolSearchRanking.Index(text, name, keywords),
     )
 
     private val emoji by lazy {
@@ -69,20 +70,14 @@ class SymbolCatalog(private val context: Context) : AutoCloseable {
     }
 
     fun emojiPage(query: String, group: Int?, offset: Int, count: Int): List<SymbolEntry> {
-        val terms = query.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
-        return emoji
-            .asSequence()
-            .filter { item ->
-                (group == null || item.group == group) &&
-                    terms.all {
-                        it in (item.name + " " + item.keywords).lowercase(Locale.ROOT) ||
-                            it == item.text
-                    }
-            }
-            .drop(offset)
-            .take(count)
-            .map { SymbolEntry(it.text, it.name) }
-            .toList()
+        val normalized = SymbolSearchRanking.normalize(query)
+        val words = SymbolSearchRanking.terms(query)
+        val available = emoji.asSequence().filter { group == null || it.group == group }
+        val ordered = if (words.isEmpty()) available else available
+            .mapNotNull { item -> item.search.score(normalized, words)?.let { item to it } }
+            .sortedBy { it.second }
+            .map { it.first }
+        return ordered.drop(offset).take(count).map { SymbolEntry(it.text, it.name) }.toList()
     }
 
     fun blocks(): List<String> =

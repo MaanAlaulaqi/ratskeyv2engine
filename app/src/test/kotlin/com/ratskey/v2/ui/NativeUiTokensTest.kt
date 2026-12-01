@@ -20,6 +20,9 @@ class NativeUiTokensTest {
         assertTrue(theme.deck != theme.key)
         assertTrue(theme.key != theme.function)
         assertTrue(theme.pressed != theme.function)
+        assertTrue(tokens.selectedSurface != theme.accent)
+        assertTrue(tokens.selectedSurface != theme.deck)
+        assertTrue(NativeUiTokens.contrastRatio(theme.text, tokens.selectedSurface) >= 4.5)
     }
 
     @Test
