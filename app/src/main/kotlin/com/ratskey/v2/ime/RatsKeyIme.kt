@@ -48,6 +48,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private lateinit var displayBar: KeyboardDisplayBar
     private var popup: PopupWindow? = null
     private var picker: SymbolPicker? = null
+    private var filteredPicker: SymbolPicker? = null
+    private var expandedDraft: SearchQueryConnection.Snapshot? = null
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
     private val themes by lazy { ThemeStore(this) }
     private lateinit var feedback: KeyboardFeedback
@@ -893,14 +895,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!::root.isInitialized) return
         val mode = ui.state.mode
         if (before != mode) dismissPopup()
-        if (before is UiMode.Searching && mode !is UiMode.Searching) endSearch()
+        if (before is UiMode.Searching && mode !is UiMode.Searching) {
+            expandedDraft = if (mode is UiMode.Filtered) queryConnection?.snapshot() else null
+            endSearch()
+        }
+        if (before is UiMode.Filtered && mode !is UiMode.Filtered) removeFilteredPicker()
         when (mode) {
             UiMode.Typing -> {
+                expandedDraft = null
                 removePicker()
                 renderLayout()
                 renderStrip()
             }
             is UiMode.Browsing -> {
+                expandedDraft = null
                 if (picker == null || (before !is UiMode.Searching && picker?.currentMode != mode.section.mode)) {
                     removePicker()
                     createPicker(mode.section)
@@ -915,9 +923,19 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 picker?.visibility = View.GONE
                 displayBar.visibility = View.VISIBLE
                 keyboard.visibility = View.VISIBLE
-                beginSearch()
+                val restored = expandedDraft
+                expandedDraft = null
+                beginSearch(restored)
                 renderLayout()
                 renderStrip()
+                if (restored != null) searchQueryChanged(restored.text)
+            }
+            is UiMode.Filtered -> {
+                picker?.visibility = View.GONE
+                keyboard.clearVirtualKeyFocus()
+                keyboard.visibility = View.GONE
+                displayBar.visibility = View.GONE
+                createFilteredPicker(mode.priority)
             }
         }
     }
@@ -940,7 +958,34 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         root.addView(panel, LinearLayout.LayoutParams(-1, pickerHeight))
     }
 
-    private fun beginSearch() {
+    private fun createFilteredPicker(priority: SymbolSection) {
+        val draft = expandedDraft ?: return
+        removeFilteredPicker()
+        val epoch = ui.state.editorEpoch
+        val panel = SymbolPicker(
+            this, priority.mode, keyboard.theme,
+            { value ->
+                if (ui.canInsertSymbol(epoch) && !editorPolicy.password && ui.state.mode is UiMode.Filtered)
+                    session.insertSymbol(value)
+                else false
+            },
+            { if (ui.canInsertSymbol(epoch)) requestUi(UiEvent.Close) },
+            startSearch = { if (ui.canInsertSymbol(epoch) && ui.state.mode is UiMode.Filtered) requestUi(UiEvent.OpenSearch) },
+            onSectionChanged = { if (ui.canInsertSymbol(epoch)) ui.request(UiEvent.ChangeSection(SymbolSection.fromMode(it))) },
+            searchQuery = draft.text,
+        )
+        filteredPicker = panel
+        root.addView(panel, LinearLayout.LayoutParams(-1, pickerHeight))
+    }
+
+    private fun removeFilteredPicker() {
+        val panel = filteredPicker ?: return
+        filteredPicker = null
+        panel.close()
+        if (::root.isInitialized) root.removeView(panel)
+    }
+
+    private fun beginSearch(initial: SearchQueryConnection.Snapshot? = null) {
         if (querySession != null) return
         languageAtSearch = language
         layoutAtSearch = layoutOverride
@@ -954,11 +999,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             querySession?.updateSelection(old.selectionStart, old.selectionEnd,
                 new.selectionStart, new.selectionEnd, new.composingStart, new.composingEnd)
         }
-        val connection = SearchQueryConnection(this,
+        lateinit var connection: SearchQueryConnection
+        connection = SearchQueryConnection(this,
             onChanged = { old, new ->
                 acknowledge(old, new)
                 if (old.text != new.text) searchQueryChanged(new.text) else renderStrip()
-            }, onRawKeySelectionChanged = ::acknowledge)
+            }, onRawKeySelectionChanged = ::acknowledge,
+            initial = initial,
+            onSubmit = {
+                // Finish the current batch before changing the input destination.
+                keyboard.post {
+                    if (queryConnection === connection && searching && connection.text.isNotBlank())
+                        requestUi(UiEvent.ExpandSearch)
+                }
+            })
         queryConnection = connection
         querySession = TypingSession({ queryConnection }, recognitionCache, object : TypingSession.Observer {
             override fun candidates(words: List<WordCandidate>, typedWord: String?) {
@@ -976,8 +1030,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             begin(EditorInfo().apply {
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_SEARCH
-                initialSelStart = 0
-                initialSelEnd = 0
+                initialSelStart = initial?.selectionStart ?: 0
+                initialSelEnd = initial?.selectionEnd ?: 0
             }, language)
         }
     }
@@ -1022,24 +1076,6 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
     }
 
-    private fun clearSearchWhenIdle(connection: SearchQueryConnection) {
-        if (queryConnection !== connection || !searching) return
-        if (keyboard.hasActiveInteraction) {
-            keyboard.postDelayed({ clearSearchWhenIdle(connection) }, 16)
-            return
-        }
-        querySession?.end()
-        connection.close()
-        querySession = null
-        queryConnection = null
-        val originalLanguage = languageAtSearch
-        val originalLayout = layoutAtSearch
-        beginSearch()
-        languageAtSearch = originalLanguage
-        layoutAtSearch = originalLayout
-        searchQueryChanged("")
-    }
-
     private fun renderSearchStrip(preservePosition: Boolean = false) {
         val connection = queryConnection ?: return
         val epoch = ui.state.editorEpoch
@@ -1051,11 +1087,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         val queryLabel = if (first == last) snapshot.text.substring(0, cursor) + "│" + snapshot.text.substring(cursor)
             else snapshot.text.substring(0, first) + "⟦" + snapshot.text.substring(first, last) + "⟧" + snapshot.text.substring(last)
         val items = buildList {
-            add(KeyboardDisplayBar.Item("‹ Browse", { requestUi(UiEvent.Back) }))
-            add(KeyboardDisplayBar.Item("Search: " + queryLabel, {}, false))
-            if (snapshot.text.isNotEmpty()) add(KeyboardDisplayBar.Item("Clear", {
-                clearSearchWhenIdle(connection)
-            }))
+            add(KeyboardDisplayBar.Item("‹", { requestUi(UiEvent.Back) }, description = "Back to symbols"))
+            add(KeyboardDisplayBar.Item(queryLabel, {}, false, description = "Symbol search query: " + queryLabel))
             if ((ui.state.mode as? UiMode.Searching)?.priority == SymbolSection.EMOTES && snapshot.text.isNotBlank())
                 add(KeyboardDisplayBar.Item("+ Save emote", { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text && !keyboard.hasActiveInteraction) { emotes.save(snapshot.text); if (searchUsed) searchPipeline.clear(); searchQueryChanged(snapshot.text) } }))
             if (queryCandidates.isNotEmpty()) {
@@ -1068,37 +1101,25 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 add(KeyboardDisplayBar.Item(group.section.mode.replaceFirstChar { it.uppercase() }, {}, false, sectionHeading = true))
                 if (group.entries.isEmpty())
                     add(KeyboardDisplayBar.Item(if (group.unavailable) "Unavailable" else "No matches", {}, false))
-                group.entries.forEach { entry ->
+                // The strip is a preview; Enter opens the full independently paged grid.
+                group.entries.take(12).forEach { entry ->
                     add(KeyboardDisplayBar.Item(entry.text, {
                         if (ui.canInsertSymbol(epoch) && ui.state.searchRevision == revision && queryConnection === connection && connection.text == snapshot.text && !editorPolicy.password && !keyboard.hasActiveInteraction) {
                             if (session.insertSymbol(entry.text))
                                 recents.record(group.section.mode, entry)
                         }
-                    }, description = entry.description))
+                    }, description = entry.description, symbolResult = group.section != SymbolSection.EMOTES))
                 }
-                if (group.hasMore && !searchPending) add(KeyboardDisplayBar.Item("More ${group.section.mode}", {
-                    if (queryConnection === connection && ui.state.searchRevision == revision &&
-                        connection.text == snapshot.text) {
-                        searchPipeline.more(snapshot.text, group) { next ->
-                            if (queryConnection === connection && ui.state.searchRevision == revision &&
-                                connection.text == snapshot.text) {
-                                searchGroups = searchGroups.map { if (it.section == next.section) next else it }
-                                renderSearchStrip(preservePosition = true)
-                            }
-                        }
-                    }
-                }))
             }
             if (searchPending) add(KeyboardDisplayBar.Item("Searching…", {}, false))
-            add(KeyboardDisplayBar.Item("Close picker", { requestUi(UiEvent.Close) }))
-            add(KeyboardDisplayBar.Item("Language", { showLanguageMenu() }))
-            add(KeyboardDisplayBar.Item("Layout", { showLayoutMenu() }))
         }
         displayBar.appearance(keyboard.theme, keyboard.typography)
         displayBar.render(KeyboardDisplayBar.Mode.SEARCH, items, preservePosition)
     }
 
     private fun removePicker() {
+        removeFilteredPicker()
+        expandedDraft = null
         val panel = picker ?: return
         picker = null
         panel.close()

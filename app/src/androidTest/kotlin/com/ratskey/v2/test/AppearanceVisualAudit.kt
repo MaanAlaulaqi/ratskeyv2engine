@@ -81,6 +81,18 @@ internal object AppearanceVisualAudit {
                     if (density == SymbolDensity.COMPACT) PickerDensity.COMPACT else PickerDensity.COMFORTABLE,
                     context.resources.configuration.fontScale).columns
                 check(findGrid(picker)?.numColumns == expected)
+                fun tab(v: View, label: String): View? {
+                    if (v.contentDescription?.toString() == label) return v
+                    if (v is ViewGroup) for (i in 0 until v.childCount)
+                        tab(v.getChildAt(i), label)?.let { return it }
+                    return null
+                }
+                val tabs = listOf("Emoji", "Unicode", "Emotes").map { checkNotNull(tab(picker, it)) }
+                val widths = tabs.map { it.width }
+                check(widths.max() - widths.min() <= 1) { "Picker tabs are not evenly spaced: $widths" }
+                check(widths.all { it > 0 })
+                check(tabs.zipWithNext().all { (a, b) -> a.right == b.left })
+
             } finally { picker.close() }
         }
     }

@@ -30,6 +30,7 @@ internal class KeyboardDisplayBar(context: Context) :
         val enabled: Boolean = true,
         val description: String? = null,
         val sectionHeading: Boolean = false,
+        val symbolResult: Boolean = false,
     )
 
     enum class Mode {
@@ -165,8 +166,8 @@ internal class KeyboardDisplayBar(context: Context) :
             }
             val params = cell.layoutParams as? LayoutParams ?: LayoutParams(-2, -1)
             val width = when {
-                pinned && index == 0 -> dp(76)
-                pinned -> dp(118)
+                pinned && index == 0 -> dp(42)
+                pinned -> dp(96)
                 mode == Mode.TOOLS -> 0
                 else -> -2
             }
@@ -178,12 +179,18 @@ internal class KeyboardDisplayBar(context: Context) :
                 cell.layoutParams = params
             }
             val primary = mode == Mode.CANDIDATES && index == 0 && !item.label.startsWith("+ ")
+            cell.ellipsize = if (mode == Mode.SEARCH && index == 1) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
             cell.text = item.label
             cell.contentDescription = item.description ?: item.label
             if (android.os.Build.VERSION.SDK_INT >= 28) cell.isAccessibilityHeading = item.sectionHeading
             cell.textSize =
-                if (mode == Mode.CANDIDATES) typography.candidateSp.toFloat()
-                else typography.toolbarSp.toFloat()
+                when {
+                    mode == Mode.CANDIDATES -> typography.candidateSp.toFloat()
+                    mode == Mode.SEARCH && item.symbolResult -> 24f
+                    mode == Mode.SEARCH && item.sectionHeading -> 11f
+                    mode == Mode.SEARCH && index == 0 -> 24f
+                    else -> typography.toolbarSp.toFloat()
+                }
             val bold = primary || item.sectionHeading
             cell.typeface = if (fonts.containsArabic(item.label)) {
                 if (bold) arabicEmphasisFont else arabicFont
@@ -202,12 +209,12 @@ internal class KeyboardDisplayBar(context: Context) :
             cell.separatorColor = palette.border
             cell.separator = index != items.lastIndex
             cell.setPadding(
-                dp(if (pinned) 4 else if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
+                dp(if (pinned) 4 else if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 5 else 6),
                 0,
-                dp(if (pinned) 4 else if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
+                dp(if (pinned) 4 else if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 5 else 6),
                 0,
             )
-            cell.minWidth = if (mode == Mode.CANDIDATES) dp(56) else if (mode == Mode.SEARCH && !pinned) dp(44) else 0
+            cell.minWidth = if (mode == Mode.CANDIDATES) dp(56) else if (mode == Mode.SEARCH && !pinned && item.symbolResult) dp(42) else 0
             cell.isEnabled = item.enabled
             cell.isClickable = item.enabled
             cell.setOnClickListener(

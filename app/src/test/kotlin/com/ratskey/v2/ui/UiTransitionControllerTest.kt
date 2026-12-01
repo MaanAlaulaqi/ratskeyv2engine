@@ -128,4 +128,28 @@ class UiTransitionControllerTest {
         controller.request(UiEvent.OpenSearch)
         assertFalse(controller.acceptsSearch(token))
     }
+    @Test
+    fun expandSearchInvalidatesTokensAndRestoresPriorityWhenReopened() {
+        val c = UiTransitionController()
+        c.beginEditor(true)
+        c.request(UiEvent.OpenBrowser(SymbolSection.UNICODE))
+        c.request(UiEvent.OpenSearch)
+        val token = c.searchChanged()!!
+        assertEquals(TransitionResult.DEFERRED, c.request(UiEvent.ExpandSearch, gesturesActive = true))
+        assertEquals(InputDestination.QUERY, c.state.destination)
+        c.gesturesSettled()
+        assertEquals(UiMode.Filtered(SymbolSection.UNICODE), c.state.mode)
+        assertFalse(c.acceptsSearch(token))
+        assertEquals(InputDestination.HOST_EDITOR, c.state.destination)
+        c.request(UiEvent.ChangeSection(SymbolSection.EMOTES))
+        assertEquals(UiMode.Filtered(SymbolSection.UNICODE, SymbolSection.EMOTES), c.state.mode)
+        c.request(UiEvent.OpenSearch)
+        assertEquals(UiMode.Searching(SymbolSection.UNICODE), c.state.mode)
+        assertEquals(InputDestination.QUERY, c.state.destination)
+        assertFalse(c.acceptsSearch(token))
+        c.request(UiEvent.ExpandSearch)
+        c.beginEditor(false)
+        assertEquals(UiMode.Typing, c.state.mode)
+        assertFalse(c.canInsertSymbol())
+    }
 }

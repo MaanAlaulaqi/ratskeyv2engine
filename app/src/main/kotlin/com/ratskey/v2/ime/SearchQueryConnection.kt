@@ -25,6 +25,9 @@ internal class SearchQueryConnection(
     // TypingSession.sendKey marks offsets unknown before dispatch. Acknowledging raw key updates
     // synchronously permits subsequent taps in that same TouchBatch to use the actual new offset.
     private val onRawKeySelectionChanged: (Snapshot, Snapshot) -> Unit = { _, _ -> },
+    initial: Snapshot? = null,
+    private val onSubmit: () -> Unit = {},
+
 ) : BaseInputConnection(View(context), true), AutoCloseable {
     data class Snapshot(
         val text: String,
@@ -34,7 +37,10 @@ internal class SearchQueryConnection(
         val composingEnd: Int,
     )
 
-    private val buffer = SpannableStringBuilder().apply { Selection.setSelection(this, 0) }
+    private val buffer = SpannableStringBuilder(initial?.text.orEmpty()).apply {
+        Selection.setSelection(this, initial?.selectionStart?.coerceIn(0, length) ?: 0,
+            initial?.selectionEnd?.coerceIn(0, length) ?: 0)
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var closed = false
     private var batchDepth = 0
@@ -106,7 +112,7 @@ internal class SearchQueryConnection(
                 } else TrackpadBuffer(before.text, 0, first).move(if (left) -1 else 1, 0)
                 Selection.setSelection(buffer, destination)
             }
-            KeyEvent.KEYCODE_ENTER -> return true // Results update continuously; never submit host action.
+            KeyEvent.KEYCODE_ENTER -> { onSubmit(); return true } // Local expansion only.
             else -> return false
         }
         val after = snapshot()
@@ -115,7 +121,11 @@ internal class SearchQueryConnection(
         return true
     }
 
-    override fun performEditorAction(actionCode: Int): Boolean = !closed
+    override fun performEditorAction(actionCode: Int): Boolean {
+        if (closed) return false
+        onSubmit()
+        return true
+    }
     override fun performContextMenuAction(id: Int): Boolean = false
     override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean = false
     override fun requestCursorUpdates(cursorUpdateMode: Int, cursorUpdateFilter: Int): Boolean = false
