@@ -76,6 +76,7 @@ class SwipeInstrumentation : Instrumentation() {
                 } else if (fieldAuditOnly) {
                     runFieldAudit(activity, normal)
                 } else if (toolbarAuditOnly) {
+                    runKeyLabelAudit()
                     runToolbarAudit(normal)
                     runTypographyAudit(activity)
                 } else runLiveLanguageAudit(normal)
@@ -1622,6 +1623,36 @@ class SwipeInstrumentation : Instrumentation() {
         }
     }
 
+    private fun runKeyLabelAudit() {
+        val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
+        val original = com.ratskey.v2.ui.KeyboardTypography.read(prefs)
+        val migration = targetContext.getSharedPreferences("font_migration_audit", 0)
+        migration.edit().clear().putInt("font_key", 24).commit()
+        try {
+            check(com.ratskey.v2.ui.KeyboardTypography.read(migration).keySp == 48)
+            original.copy(keySp = 36).write(migration)
+            check(com.ratskey.v2.ui.KeyboardTypography.read(migration).keySp == 36)
+            report.appendLine("PASS old key font selection doubles once and new selection persists")
+        } finally {
+            migration.edit().clear().commit()
+        }
+        try {
+            original.copy(keySp = 21).write(prefs)
+            val before = waitForKeyboard()
+            SystemClock.sleep(250)
+            screenshot("key-labels-21sp")
+            original.copy(keySp = 42).write(prefs)
+            val after = waitForKeyboard()
+            SystemClock.sleep(250)
+            screenshot("key-labels-42sp")
+            check(before == after) { "Key font size changed keyboard dimensions: $before vs $after" }
+            report.appendLine("PASS doubled key label size leaves keyboard bounds unchanged")
+            // The toolbar audit that follows exercises Shift states and typing at the new size.
+        } finally {
+            original.write(prefs)
+        }
+    }
+
     private fun runTypographyAudit(activity: SetupActivity) {
         val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
         val original = com.ratskey.v2.ui.KeyboardTypography.read(prefs)
@@ -1650,7 +1681,7 @@ class SwipeInstrumentation : Instrumentation() {
                     ?.performAction(
                         AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
                         Bundle().apply {
-                            putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 10f)
+                            putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 34f)
                         },
                     ) == true
             }
@@ -1660,7 +1691,7 @@ class SwipeInstrumentation : Instrumentation() {
                 nodes().firstOrNull { it.isClickable && it.text?.toString()?.equals("Apply", true) == true }
                     ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
-            await("saved typography") { com.ratskey.v2.ui.KeyboardTypography.read(prefs).keySp == 24 }
+            await("saved typography") { com.ratskey.v2.ui.KeyboardTypography.read(prefs).keySp == 48 }
             report.appendLine("PASS typography dialog adjusts and saves key text size")
         } finally {
             original.write(prefs)

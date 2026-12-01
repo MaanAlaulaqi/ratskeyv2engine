@@ -32,7 +32,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
         }
     val key =
         TextView(context).apply {
-            text = "A    B    C"
+            text = "A B C"
             gravity = Gravity.CENTER
             setTextColor(theme.text)
         }
@@ -49,7 +49,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
             setTextColor(theme.text)
         }
     sample.addView(candidate, LinearLayout.LayoutParams(-1, dp(42)))
-    sample.addView(key, LinearLayout.LayoutParams(-1, dp(48)))
+    sample.addView(key, LinearLayout.LayoutParams(-1, dp(84)))
     sample.addView(hint, LinearLayout.LayoutParams(-1, dp(28)))
     sample.addView(toolbar, LinearLayout.LayoutParams(-1, dp(42)))
     content.addView(sample)
@@ -98,7 +98,9 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
             title.text = "$name · ${read()} sp"
         }
     }
-    slider("Key labels", 14, 28, { draft.keySp }) { draft = draft.copy(keySp = it) }
+    slider("Key labels", KeyboardTypography.MIN_KEY_SP, KeyboardTypography.MAX_KEY_SP, { draft.keySp }) {
+        draft = draft.copy(keySp = it)
+    }
     slider("Secondary hints", 9, 16, { draft.hintSp }) { draft = draft.copy(hintSp = it) }
     slider("Word suggestions", 14, 24, { draft.candidateSp }) {
         draft = draft.copy(candidateSp = it)
