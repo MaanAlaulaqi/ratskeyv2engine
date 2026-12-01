@@ -23,11 +23,11 @@ class DictionaryRepository(private val context: Context) {
     fun engine(language: Language): WordRecognitionEngine {
         val dictionary =
             cache.getOrPut(language.code) {
-                language.dictionary?.let { name ->
-                    context.assets.open("dictionaries/$name").reader(Charsets.UTF_8).use {
-                        RankedLexicon.read(it, language.rules.mapping)
-                    }
-                } ?: RankedLexicon(emptyList(), language.rules.mapping)
+                context.assets
+                    .open("dictionaries/${language.dictionary}")
+                    .reader(Charsets.UTF_8)
+                    .use { RankedLexicon.read(it, language.rules.mapping) }
+                    .also { require(it.size > 0) { "Empty dictionary for ${language.code}" } }
             }
         val personal =
             if (personalCache.containsKey(language.code)) personalCache[language.code]

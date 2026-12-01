@@ -247,6 +247,10 @@ class TypingSession(
             commitText(value)
             return
         }
+        if (value.length == 1 && value[0] in language?.nonletters.orEmpty()) {
+            insert(value, null)
+            return
+        }
         if (
             value.all {
                 Character.isLetter(it) ||
@@ -305,6 +309,11 @@ class TypingSession(
                     if (
                         autoCorrect &&
                             !explicitAlternate &&
+                            // French source lexicon tokenizes elisions separately; never
+                            // replace a manually entered contraction with an unrelated word.
+                            !(language?.code in setOf("fr", "it") &&
+                                '\'' in typed &&
+                                result?.wordFound == null) &&
                             choices.isNotEmpty() &&
                             typed.none {
                                 Character.getType(it) == Character.NON_SPACING_MARK.toInt()
@@ -440,9 +449,10 @@ class TypingSession(
         pendingSpace = false
         if (!policy.literal && composing.isNotEmpty()) {
             val end = composing.offsetByCodePoints(composing.length, -1)
+            val removedLetter = Character.isLetter(composing.codePointAt(end))
             composing = composing.substring(0, end)
             composeText(composing)
-            if (traces.isNotEmpty()) traces.removeAt(traces.lastIndex)
+            if (removedLetter && traces.isNotEmpty()) traces.removeAt(traces.lastIndex)
             swipeComplete = false
             clearCandidates()
             if (composing.isEmpty()) {

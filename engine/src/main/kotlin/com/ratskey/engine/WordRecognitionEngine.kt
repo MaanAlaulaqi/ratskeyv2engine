@@ -7,6 +7,7 @@ import java.util.TreeSet
 data class LanguageRules(
     val mapping: CharacterMapping = CharacterMapping.LATIN,
     val prefixes: Map<Char, String> = emptyMap(),
+    val locale: Locale = Locale.ROOT,
 )
 
 data class WordCandidate(val word: String, val score: Int, val dictionaryIndex: Int)
@@ -229,7 +230,7 @@ class WordRecognitionEngine(
         val allCap = firstCap && traces.all { it.capitalEnd }
         val output = TreeSet<Result>()
         var combos = 0
-        val locale = Locale.getDefault()
+        val locale = rules.locale
         for (result in results) {
             if (output.size >= 16) return output
             var word = result.word
@@ -293,7 +294,9 @@ class WordRecognitionEngine(
                 time,
                 false,
             )
-            return builder.finish(time, capitalEnd = capital, explicit = letter)
+            // A synthetic tap needs a nonzero duration so the final key is
+            // eligible for the matcher's strict end-time coverage check.
+            return builder.finish(time + 1, capitalEnd = capital, explicit = letter)
         }
     }
 }

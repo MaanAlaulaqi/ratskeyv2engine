@@ -25,7 +25,40 @@ internal object KeyAlternates {
             'z' to "źżž",
         )
 
-    fun choices(code: Int, declared: List<Int>, arabic: Boolean): List<String> {
+    private val localized =
+        mapOf(
+            "de" to mapOf('a' to "ä", 'o' to "ö", 'u' to "ü", 's' to "ß"),
+            "es" to
+                mapOf(
+                    'a' to "á",
+                    'e' to "é",
+                    'i' to "í",
+                    'o' to "ó",
+                    'u' to "úü",
+                    'n' to "ñ",
+                    '?' to "¿",
+                    '!' to "¡",
+                ),
+            "fr" to
+                mapOf(
+                    'a' to "àâäæ",
+                    'e' to "èéêë",
+                    'i' to "îï",
+                    'o' to "ôœ",
+                    'u' to "ùûü",
+                    'y' to "ÿ",
+                    'c' to "ç",
+                ),
+            "hu" to mapOf('a' to "á", 'e' to "é", 'i' to "í", 'o' to "óöő", 'u' to "úüű"),
+            "it" to mapOf('a' to "à", 'e' to "èé", 'i' to "ìíî", 'o' to "òó", 'u' to "ùú"),
+        )
+
+    fun choices(
+        code: Int,
+        declared: List<Int>,
+        arabic: Boolean,
+        languageCode: String? = null,
+    ): List<String> {
         if (code < 0 || !Character.isValidCodePoint(code)) return emptyList()
         val configured =
             declared
@@ -34,9 +67,14 @@ internal object KeyAlternates {
         val extra =
             if (arabic) ArabicAlternates.forCode(code)
             else latin[code.toChar().lowercaseChar()]?.map(Char::toString).orEmpty()
-        return (if (arabic) extra + configured else configured + extra).distinct().filterNot {
-            it == String(Character.toChars(code))
-        }
+        val primary =
+            localized[languageCode]
+                ?.get(code.toChar().lowercaseChar())
+                ?.map(Char::toString)
+                .orEmpty()
+        return (if (arabic) extra + configured else configured + primary + extra)
+            .distinct()
+            .filterNot { it == String(Character.toChars(code)) }
     }
 
     fun output(value: String, capital: Boolean): String = if (capital) value.uppercase() else value

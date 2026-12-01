@@ -1,13 +1,23 @@
 package com.ratskey.engine
 
 /** Dictionary normalization is table-driven; do not substitute generic Unicode normalization. */
-class CharacterMapping(private val offset: Int, private val tokens: ByteArray) {
+class CharacterMapping(
+    private val offset: Int,
+    private val tokens: ByteArray,
+    private val aliases: Map<Char, Byte> = emptyMap(),
+) {
+    /** Extend a language's mapping without modifying the legacy shared Latin table. */
+    fun withAliases(extra: Map<Char, Char>) =
+        CharacterMapping(offset, tokens, aliases + extra.mapValues { it.value.code.toByte() })
+
     fun encode(word: String): ByteArray {
         val output = ByteArray(word.length)
         var count = 0
         for (c in word) {
             val index = c.code - offset
-            if (index in tokens.indices && tokens[index] > 0) output[count++] = tokens[index]
+            val token =
+                if (index in tokens.indices && tokens[index] > 0) tokens[index] else aliases[c] ?: 0
+            if (token > 0) output[count++] = token
         }
         return output.copyOf(count)
     }

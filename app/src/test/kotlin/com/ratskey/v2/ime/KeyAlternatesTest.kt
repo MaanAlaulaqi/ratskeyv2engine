@@ -25,6 +25,19 @@ class KeyAlternatesTest {
     }
 
     @Test
+    fun overridesKeepLanguageSpecificAlternates() {
+        assertEquals("ä", KeyAlternates.choices('a'.code, emptyList(), false, "de").first())
+        assertEquals("ñ", KeyAlternates.choices('n'.code, emptyList(), false, "es").first())
+        assertEquals("è", KeyAlternates.choices('e'.code, emptyList(), false, "fr").first())
+        assertTrue(
+            KeyAlternates.choices('u'.code, emptyList(), false, "hu")
+                .take(3)
+                .containsAll(listOf("ú", "ü", "ű"))
+        )
+        assertEquals("è", KeyAlternates.choices('e'.code, emptyList(), false, "it").first())
+    }
+
+    @Test
     fun ArabicMarksUseVisibleLabelButNotAlteredOutput() {
         val mark = KeyAlternates.choices('ض'.code, emptyList(), true).first()
         assertEquals("َ", mark)

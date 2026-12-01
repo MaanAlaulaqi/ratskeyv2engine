@@ -83,7 +83,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         selection = KeyboardSelection(prefs, layouts)
         language = selection.current().language
         layoutOverride = selection.current().layout
-        recognitionCache = RecognitionCache(DictionaryRepository(applicationContext))
+        recognitionCache =
+            RecognitionCache(DictionaryRepository(applicationContext)) { code ->
+                android.os.Handler(mainLooper).post {
+                    if (::keyboard.isInitialized && language.code == code) renderStrip()
+                }
+            }
         session = TypingSession({ currentInputConnection }, recognitionCache, this)
         recognitionCache.warm(language)
     }
@@ -182,6 +187,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         super.onStartInputView(info, restarting)
         applySelection()
         renderLayout()
+        renderStrip()
     }
 
     override fun onFinishInput() {
@@ -305,13 +311,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun capital() = shift > 0
 
+    private fun normalDictionaryField() =
+        !editorPolicy.literal && symbols == 0 && !editorPolicy.numeric && !editorPolicy.phone
+
     override fun canRecognize() =
-        !editorPolicy.literal &&
-            symbols == 0 &&
-            !editorPolicy.numeric &&
-            !editorPolicy.phone &&
-            language.dictionary != null &&
-            recognitionCache.ready(language) != null
+        normalDictionaryField() && recognitionCache.ready(language) != null
 
     override fun onSymbolDragStart(): Boolean {
         if (symbols != 0 || editorPolicy.numeric || editorPolicy.phone) return false
@@ -448,7 +452,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private fun alternateChoices(key: PositionedKey): List<String> {
         // The period's existing radial punctuation gesture takes precedence in ordinary text.
         if (key.spec.code == 46 && editingGesturesEnabled()) return emptyList()
-        return KeyAlternates.choices(key.spec.code, key.spec.codes.drop(1), language.rtl)
+        return KeyAlternates.choices(
+            key.spec.code,
+            key.spec.codes.drop(1),
+            language.rtl,
+            language.code,
+        )
     }
 
     override fun secondaryHint(key: PositionedKey, capital: Boolean): String? =
@@ -560,6 +569,16 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     candidateState.forEach { candidate ->
                         add(candidate.word to { session.choose(candidate) })
                     }
+                } else if (normalDictionaryField() && recognitionCache.ready(language) == null) {
+                    if (recognitionCache.unavailable(language))
+                        add(
+                            "${language.name}: dictionary unavailable · Retry" to
+                                {
+                                    recognitionCache.warm(language)
+                                    renderStrip()
+                                }
+                        )
+                    else add("Loading ${language.name}…" to {})
                 } else {
                     if (!editorPolicy.password) {
                         add("☺ Emoji" to { openPicker("emoji") })
@@ -583,6 +602,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 button.tag = keyboard.theme
             }
             button.setOnClickListener { action() }
+            button.isEnabled = !label.startsWith("Loading ")
             button.visibility = View.VISIBLE
             button.textSize = if (candidateState.isEmpty() || editorPolicy.literal) 14f else 17f
         }

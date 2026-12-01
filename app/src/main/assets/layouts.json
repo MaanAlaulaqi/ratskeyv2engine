@@ -5505,14 +5505,27 @@
       ],
       [
         {
+          "label": "L",
+          "codes": [
+            76
+          ],
+          "width": 0.0833,
+          "gap": 0,
+          "edges": [
+            "left",
+            ""
+          ],
+          "modifier": false
+        },
+        {
           "label": "b",
           "codes": [
             98
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
-            "left",
+            "",
             ""
           ],
           "modifier": false
@@ -5522,7 +5535,7 @@
           "codes": [
             120
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5535,7 +5548,7 @@
           "codes": [
             99
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5548,7 +5561,7 @@
           "codes": [
             122
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5561,7 +5574,7 @@
           "codes": [
             53
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5574,7 +5587,7 @@
           "codes": [
             54
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5587,7 +5600,7 @@
           "codes": [
             52
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5600,7 +5613,7 @@
           "codes": [
             109
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5613,7 +5626,7 @@
           "codes": [
             55
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5626,7 +5639,7 @@
           "codes": [
             118
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "",
@@ -5639,7 +5652,7 @@
           "codes": [
             75
           ],
-          "width": 0.0909,
+          "width": 0.0833,
           "gap": 0,
           "edges": [
             "right",
@@ -9448,17 +9461,19 @@
         "ô": "ô ",
         "y": "y "
       },
-      "nonletters": {},
+      "nonletters": {
+        "'": true
+      },
       "mapping": null
     },
     "hu": {
-      "label": "Hungarian",
+      "label": "Magyar",
       "rtl": false,
       "capitalization": true,
       "latin": true,
       "layout": "kbd_qwertz_hu",
       "alpha": "kbd_qwertz_alpha",
-      "dictionary": null,
+      "dictionary": "hu_frequency.dic",
       "prefixes": {
         "a": "a ",
         "o": "ő "
@@ -9481,7 +9496,9 @@
         "e": "e ",
         "è": "è "
       },
-      "nonletters": {},
+      "nonletters": {
+        "'": true
+      },
       "mapping": null
     }
   }
