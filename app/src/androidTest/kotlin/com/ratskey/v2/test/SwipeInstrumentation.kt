@@ -785,6 +785,104 @@ class SwipeInstrumentation : Instrumentation() {
             SystemClock.sleep(500)
             waitForKeyboard()
             setEditor("")
+            fun menuChoice(label: String) {
+                await("keyboard menu available") {
+                    findCandidate("☰")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+                if (label == "Layout · Language default") screenshot("keyboard-tools")
+                choosePopup(label)
+            }
+            menuChoice("Layout · Language default")
+            choosePopup("QWERTZ")
+            SystemClock.sleep(300)
+            val zBoard = waitForKeyboard()
+            val zLayout = layouts.build("kbd_qwertz_all", zBoard.width(), zBoard.height() / 4)
+            val zKey = zLayout.keys.first { it.spec.code == 'z'.code }.geometry
+            tap(zBoard.left + zKey.x + zKey.width / 2f, zBoard.top + zKey.y + zKey.height / 2f)
+            await("QWERTZ applies live") { text(normal) == "z" }
+            menuChoice("Layout · QWERTZ")
+            choosePopup("Language default")
+            setEditor("")
+            tap(pair('y').first, pair('y').second)
+            await("default layout restored") { text(normal) == "y" }
+            report.appendLine("PASS layout menu applies QWERTZ and restores default while typing")
+            setEditor("")
+            val symbolsKey = functionPoint(-2)
+            val down = SystemClock.uptimeMillis()
+            inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to symbolsKey))
+            SystemClock.sleep(300)
+            val symbolBoard = waitForKeyboard()
+            val symbolLayout =
+                layouts.build("kbd_alt", symbolBoard.width(), symbolBoard.height() / 4)
+            val number = symbolLayout.keys.first { it.spec.code == '7'.code }.geometry
+            val target =
+                (symbolBoard.left + number.x + number.width / 2f) to
+                    (symbolBoard.top + number.y + number.height / 2f)
+            inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to target))
+            inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to target))
+            await("momentary symbol drag") { text(normal) == "7" }
+            tap(pair('a').first, pair('a').second)
+            await("alphabet restored after drag") { text(normal) == "7a" }
+            setEditor("")
+            tap(symbolsKey.first, symbolsKey.second)
+            tap(target.first, target.second)
+            await("persistent symbol page") { text(normal) == "7" }
+            val abc = symbolLayout.keys.first { it.spec.code == -2 }.geometry
+            tap(
+                symbolBoard.left + abc.x + abc.width / 2f,
+                symbolBoard.top + abc.y + abc.height / 2f,
+            )
+            tap(pair('a').first, pair('a').second)
+            await("ABC returns to letters") { text(normal) == "7a" }
+            report.appendLine(
+                "PASS symbol drag commits one symbol, restores letters; tap keeps symbol page"
+            )
+            setEditor("")
+            menuChoice("Language · ${lang.name}")
+            choosePopup(arabic.name)
+            SystemClock.sleep(300)
+            menuChoice("Language · ${arabic.name}")
+            choosePopup(lang.name)
+            SystemClock.sleep(300)
+            tap(pair('a').first, pair('a').second)
+            await("language menu returns to English") { text(normal) == "a" }
+            report.appendLine("PASS language menu switches to Arabic and back to English")
+            setEditor("")
+            val sharedSelection = com.ratskey.v2.layout.KeyboardSelection(settings, layouts)
+            runOnMainSync { sharedSelection.selectLayout("dvorak") }
+            SystemClock.sleep(300)
+            val dBoard = waitForKeyboard()
+            val dLayout = layouts.build("kbd_dvorak", dBoard.width(), dBoard.height() / 4)
+            val dkey = dLayout.keys.first { it.spec.code == 'd'.code }.geometry
+            tap(dBoard.left + dkey.x + dkey.width / 2f, dBoard.top + dkey.y + dkey.height / 2f)
+            await("settings layout applies live") { text(normal) == "d" }
+            runOnMainSync {
+                sharedSelection.selectLanguage(arabic)
+                check(sharedSelection.current().layout == "default")
+                sharedSelection.selectLanguage(lang)
+                check(sharedSelection.current().layout == "dvorak")
+                sharedSelection.selectLayout("default")
+            }
+            SystemClock.sleep(300)
+            setEditor("")
+            tap(pair('a').first, pair('a').second)
+            await("settings restores default layout") { text(normal) == "a" }
+            report.appendLine(
+                "PASS shared settings apply Dvorak live, remember layout per language and restore default"
+            )
+            setEditor("")
+            val cancelTime = SystemClock.uptimeMillis()
+            inject(cancelTime, cancelTime, MotionEvent.ACTION_DOWN, listOf(0 to symbolsKey))
+            inject(
+                cancelTime,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_CANCEL,
+                listOf(0 to symbolsKey),
+            )
+            tap(pair('a').first, pair('a').second)
+            await("cancel restores alphabet without inserting symbol") { text(normal) == "a" }
+            report.appendLine("PASS cancelled symbol drag inserts nothing and restores alphabet")
+            setEditor("")
             await("readable emoji toolbar button") {
                 findCandidate("☺ Emoji")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }

@@ -118,7 +118,7 @@ class LayoutRepository(context: Context) {
                     k.getJSONArray("edges").let { array ->
                         List(array.length()) { array.getString(it) }.toSet()
                     }
-                val spec =
+                val original =
                     KeySpec(
                         k.getString("label"),
                         codes,
@@ -127,6 +127,18 @@ class LayoutRepository(context: Context) {
                         edges,
                         k.getBoolean("modifier"),
                     )
+                val spec =
+                    if (
+                        (name.startsWith("kbd_qwerty") || name.startsWith("kbd_qwertz")) &&
+                            !name.endsWith("_alpha") &&
+                            name != "kbd_qwerty_ar"
+                    ) {
+                        when (original.code) {
+                            -1 -> original.copy(codes = listOf(-120), modifier = false)
+                            -120 -> original.copy(codes = listOf(-1), modifier = true)
+                            else -> original
+                        }
+                    } else original
                 x += (spec.gap * width).roundToInt()
                 val w = (spec.width * width).roundToInt().coerceAtLeast(1)
                 val token = spec.label.firstOrNull() ?: spec.code.toChar()

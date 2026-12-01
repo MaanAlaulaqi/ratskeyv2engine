@@ -64,6 +64,10 @@ class GestureKeyboardView(
         fun onTrackpadEdge(horizontal: Int, vertical: Int): Boolean = false
 
         fun onTrackpadEnd() {}
+
+        fun onSymbolDragStart(): Boolean = false
+
+        fun onSymbolDragEnd(code: Int?, keepOpen: Boolean) {}
     }
 
     private data class Pointer(
@@ -84,6 +88,11 @@ class GestureKeyboardView(
         var punctuationPreview: Boolean = false,
         var punctuation: Char = '.',
     )
+
+    private var symbolDrag: SymbolDrag? = null
+    private var symbolTarget: PositionedKey? = null
+    val isSymbolDragActive: Boolean
+        get() = symbolDrag != null
 
     private val session = MultiTouchSession()
     private val active = LinkedHashMap<Int, Pointer>()
@@ -272,7 +281,8 @@ class GestureKeyboardView(
         for (visual in visualKeys) {
             val key = visual.key
             val g = key.geometry
-            val pressed = active.values.any { it.highlighted == key && !it.consumed }
+            val pressed =
+                symbolTarget == key || active.values.any { it.highlighted == key && !it.consumed }
             paint.color =
                 when {
                     pressed -> theme.accent
@@ -557,12 +567,62 @@ class GestureKeyboardView(
         }
     }
 
+    private fun handleSymbolDrag(event: MotionEvent): Boolean {
+        val drag = symbolDrag ?: return false
+        val index = event.findPointerIndex(drag.pointerId)
+        if (
+            event.actionMasked == MotionEvent.ACTION_CANCEL ||
+                index < 0 ||
+                event.actionMasked == MotionEvent.ACTION_POINTER_DOWN
+        ) {
+            symbolDrag = null
+            symbolTarget = null
+            events.onSymbolDragEnd(null, false)
+            invalidate()
+            return true
+        }
+        val x = event.getX(index)
+        val y = event.getY(index)
+        drag.update(x, y)
+        symbolTarget =
+            if (drag.moved && x >= 0 && x < width && y >= 0 && y < height)
+                display?.hit(x, y)?.takeIf { it.spec.code >= 32 }
+            else null
+        if (
+            event.actionMasked == MotionEvent.ACTION_UP ||
+                (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == index)
+        ) {
+            val result = drag.result(symbolTarget?.spec?.code)
+            symbolDrag = null
+            symbolTarget = null
+            when (result) {
+                SymbolDrag.Result.KeepOpen -> events.onSymbolDragEnd(null, true)
+                SymbolDrag.Result.Cancel -> events.onSymbolDragEnd(null, false)
+                is SymbolDrag.Result.Commit -> events.onSymbolDragEnd(result.code, false)
+            }
+        }
+        invalidate()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (handleSymbolDrag(event)) return true
         if (trackpad.handle(event)) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 resetTouches()
-                begin(event, event.actionIndex)
+                val x = event.x
+                val y = event.y
+                if (display?.hit(x, y)?.spec?.code == -2 && events.onSymbolDragStart()) {
+                    symbolDrag =
+                        SymbolDrag(
+                            event.getPointerId(0),
+                            x,
+                            y,
+                            ViewConfiguration.get(context).scaledTouchSlop,
+                        )
+                    events.onFeedback(FeedbackEvent.KEY)
+                } else begin(event, event.actionIndex)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 samples(event)
@@ -581,6 +641,8 @@ class GestureKeyboardView(
     }
 
     fun resetTouches() {
+        symbolDrag = null
+        symbolTarget = null
         trackpad.end()
         active.values.forEach { it.hold?.let { r -> removeCallbacks(r) } }
         active.clear()

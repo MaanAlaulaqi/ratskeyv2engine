@@ -13,6 +13,7 @@ import android.widget.PopupWindow
 import com.ratskey.engine.WordCandidate
 import com.ratskey.v2.data.DictionaryRepository
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.Language
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
@@ -23,6 +24,8 @@ import com.ratskey.v2.ui.TouchBatch
 
 class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSession.Observer {
     private lateinit var layouts: LayoutRepository
+    private lateinit var selection: KeyboardSelection
+    private lateinit var menuButton: Button
     private lateinit var recognitionCache: RecognitionCache
     private lateinit var session: TypingSession
     private lateinit var language: Language
@@ -37,6 +40,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private val feedbackListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "key_sound" || key == "key_vibration") refreshFeedback()
+            if (
+                (key == "language" || key == "layout") &&
+                    ::keyboard.isInitialized &&
+                    isInputViewShown
+            )
+                keyboard.post { applySelection() }
         }
     private var layoutOverride = "default"
     private var shift = 0 // off, single, locked
@@ -70,7 +79,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         refreshFeedback()
         prefs.registerOnSharedPreferenceChangeListener(feedbackListener)
         layouts = LayoutRepository(this)
-        language = layouts.language(prefs.getString("language", "en") ?: "en")
+        selection = KeyboardSelection(prefs, layouts)
+        language = selection.current().language
+        layoutOverride = selection.current().layout
         recognitionCache = RecognitionCache(DictionaryRepository(applicationContext))
         session = TypingSession({ currentInputConnection }, recognitionCache, this)
         recognitionCache.warm(language)
@@ -87,14 +98,28 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-        root.addView(
+        val toolbar =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+        toolbar.addView(
             HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(strip, LinearLayout.LayoutParams(-2, -1))
             },
-            LinearLayout.LayoutParams(-1, dp(56)),
+            LinearLayout.LayoutParams(0, -1, 1f),
         )
+        root.addView(toolbar, LinearLayout.LayoutParams(-1, dp(56)))
         keyboard = GestureKeyboardView(this, layouts, this)
+        menuButton =
+            chip("☰") { showToolsMenu() }
+                .apply {
+                    contentDescription = "Keyboard menu"
+                    textSize = 23f
+                }
+        toolbar.addView(menuButton, LinearLayout.LayoutParams(dp(52), -1))
         root.addView(keyboard, LinearLayout.LayoutParams(-1, -2))
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { view, insets ->
@@ -118,14 +143,23 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         refreshFeedback()
-        if (::keyboard.isInitialized && keyboard.isTrackpadActive) keyboard.resetTouches()
+        if (::keyboard.isInitialized) {
+            if (keyboard.isSymbolDragActive) {
+                symbols = 0
+                keyboard.resetTouches()
+            } else if (keyboard.isTrackpadActive) keyboard.resetTouches()
+        }
         val nextPolicy = EditorPolicy.from(attribute)
         session.autoCorrect = prefs.getBoolean("auto_correct", true)
         session.autoSpace = prefs.getBoolean("auto_space", false)
         session.autoCap = prefs.getBoolean("auto_cap", true)
-        val nextLayout = prefs.getString("layout", "default") ?: "default"
+        val next = selection.current()
+        val nextLayout = next.layout
         val resumed =
-            restarting && nextLayout == layoutOverride && session.resume(attribute, language)
+            restarting &&
+                next.language.code == language.code &&
+                nextLayout == layoutOverride &&
+                session.resume(attribute, language)
         editorPolicy = nextPolicy
         if (!resumed) {
             symbols = 0
@@ -135,6 +169,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             closePicker()
             if (::keyboard.isInitialized) keyboard.resetTouches()
             layoutOverride = nextLayout
+            language = next.language
+            recognitionCache.warm(language)
             session.begin(attribute, language)
         }
         renderLayout()
@@ -143,6 +179,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        applySelection()
         renderLayout()
     }
 
@@ -158,8 +195,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         dismissPopup()
         closePicker()
         session.endTrackpad()
-        if (::keyboard.isInitialized && (finishingInput || keyboard.isTrackpadActive))
-            keyboard.resetTouches()
+        if (::keyboard.isInitialized) {
+            if (keyboard.isSymbolDragActive) {
+                symbols = 0
+                keyboard.resetTouches()
+            } else if (finishingInput || keyboard.isTrackpadActive) keyboard.resetTouches()
+        }
         super.onFinishInputView(finishingInput)
     }
 
@@ -239,6 +280,10 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         keyboard.theme = themes.active()
         root.setBackgroundColor(keyboard.theme.deck)
+        if (::menuButton.isInitialized) {
+            menuButton.background = toolbarSurface()
+            menuButton.setTextColor(keyboard.theme.text)
+        }
         keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:$symbols")
         session.setGeometry(keyboard.recognitionGeometry)
         keyboard.post {
@@ -266,6 +311,23 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             !editorPolicy.phone &&
             language.dictionary != null &&
             recognitionCache.ready(language) != null
+
+    override fun onSymbolDragStart(): Boolean {
+        if (symbols != 0 || editorPolicy.numeric || editorPolicy.phone) return false
+        symbols = 1
+        renderLayout()
+        return true
+    }
+
+    override fun onSymbolDragEnd(code: Int?, keepOpen: Boolean) {
+        if (keepOpen) return
+        if (code != null) {
+            session.insertAlternate(String(Character.toChars(code)))
+            feedback.emit(FeedbackEvent.KEY)
+        }
+        symbols = 0
+        renderLayout()
+    }
 
     override fun onModifier(code: Int) {
         when (code) {
@@ -500,19 +562,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                         add("☺ Emoji" to { openPicker("emoji") })
                         add("U+ Unicode" to { openPicker("unicode") })
                         add("Emotes" to { openPicker("emotes") })
-                        add("Copy" to { session.copy() })
-                    }
-                    add("Paste" to { session.paste() })
-                    add(language.name to { showLanguageMenu() })
-                    add(
-                        "⚙" to
-                            {
-                                startActivity(
-                                    Intent(this@RatsKeyIme, SetupActivity::class.java)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                    )
+                    } else add("Paste" to { session.paste() })
                 }
                 if (!editorPolicy.literal)
                     typedToSave?.let { word -> add("+ $word" to { session.saveTypedWord() }) }
@@ -531,6 +581,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
             button.setOnClickListener { action() }
             button.visibility = View.VISIBLE
+            button.textSize = if (candidateState.isEmpty() || editorPolicy.literal) 14f else 17f
         }
         for (index in items.size until strip.childCount) {
             val button = strip.getChildAt(index)
@@ -546,51 +597,136 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         else showLanguageMenu()
     }
 
+    private fun showToolsMenu() {
+        val actions =
+            buildList<Pair<String, () -> Unit>> {
+                if (!editorPolicy.password) {
+                    add("Emoji" to { openPicker("emoji") })
+                    add("Unicode" to { openPicker("unicode") })
+                    add("Emotes" to { openPicker("emotes") })
+                    add("Copy" to { session.copy() })
+                }
+                add("Paste" to { session.paste() })
+                add("Language · ${language.name}" to { showLanguageMenu() })
+                add("Layout · ${KeyboardSelection.choices[layoutOverride]}" to { showLayoutMenu() })
+                add(
+                    "Settings" to
+                        {
+                            startActivity(
+                                Intent(this@RatsKeyIme, SetupActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                )
+            }
+        menu("Keyboard tools", actions)
+    }
+
     private fun showLanguageMenu() =
-        menu(layouts.languages.map { it.name }) { name ->
-            layouts.languages.firstOrNull { it.name == name }?.let(::setLanguage)
-        }
+        menu(
+            "Keyboard language",
+            layouts.languages.map { value -> value.name to { setLanguage(value) } },
+            language.name,
+        )
+
+    private fun showLayoutMenu() {
+        val choices =
+            if (language.latin) KeyboardSelection.choices
+            else mapOf("default" to "Language default")
+        menu(
+            "Keyboard layout",
+            choices.map { (key, label) ->
+                label to
+                    {
+                        selection.selectLayout(key)
+                        applySelection()
+                    }
+            },
+            KeyboardSelection.choices[layoutOverride],
+        )
+    }
 
     private fun setLanguage(value: Language) {
-        if (value.code == language.code) return
-        prefs
-            .edit()
-            .putString("previous_language", language.code)
-            .putString("language", value.code)
-            .apply()
-        language = value
+        selection.selectLanguage(value)
+        applySelection()
+    }
+
+    private fun applySelection() {
+        if (!::keyboard.isInitialized) return
+        val next = selection.current()
+        if (next.language.code == language.code && next.layout == layoutOverride) return
+        dismissPopup()
+        closePicker()
+        keyboard.resetTouches()
         symbols = 0
         shift = 0
-        session.changeLanguage(value)
-        recognitionCache.warm(value)
+        autoShift = false
+        session.changeLanguage(next.language)
+        language = next.language
+        layoutOverride = next.layout
+        recognitionCache.warm(language)
         renderLayout()
         renderStrip()
     }
 
-    private fun menu(values: List<String>, select: (String) -> Unit) {
+    private fun menu(
+        title: String,
+        actions: List<Pair<String, () -> Unit>>,
+        selected: String? = null,
+    ) {
         if (!::keyboard.isInitialized || !keyboard.isAttachedToWindow) return
         dismissPopup()
         val column =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.rgb(35, 45, 58))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setBackgroundColor(keyboard.theme.deck)
             }
-        val scroll = android.widget.ScrollView(this).apply { addView(column) }
         val window =
-            PopupWindow(scroll, dp(220), minOf(dp(320), dp(48) * values.size), false).apply {
-                setBackgroundDrawable(
-                    android.graphics.drawable.ColorDrawable(Color.rgb(35, 45, 58))
-                )
+            PopupWindow(column, (keyboard.width - dp(16)).coerceAtLeast(dp(220)), -2, false).apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(keyboard.theme.deck))
+                elevation = dp(8).toFloat()
                 isOutsideTouchable = true
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             }
-        for (value in values) column.addView(
-            chip(value) {
-                window.dismiss()
-                select(value)
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(
+            android.widget.TextView(this).apply {
+                text = title
+                textSize = 18f
+                setTextColor(keyboard.theme.text)
+                setPadding(dp(8), 0, 0, 0)
             },
-            LinearLayout.LayoutParams(-1, dp(48)),
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply { gravity = Gravity.CENTER_VERTICAL },
         )
+        header.addView(
+            chip("Close") { window.dismiss() },
+            LinearLayout.LayoutParams(dp(76), dp(48)),
+        )
+        column.addView(header)
+        actions.chunked(2).forEach { items ->
+            val row = LinearLayout(this)
+            items.forEach { (label, action) ->
+                row.addView(
+                    chip(label) {
+                            window.dismiss()
+                            action()
+                        }
+                        .apply {
+                            textSize = 15f
+                            if (label == selected) {
+                                setTextColor(keyboard.theme.accent)
+                                isSelected = true
+                            }
+                        },
+                    LinearLayout.LayoutParams(0, dp(54), 1f).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    },
+                )
+            }
+            if (items.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            column.addView(row)
+        }
         popup = window
         window.showAtLocation(
             keyboard,
