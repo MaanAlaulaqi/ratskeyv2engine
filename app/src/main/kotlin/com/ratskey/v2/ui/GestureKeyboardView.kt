@@ -110,6 +110,7 @@ class GestureKeyboardView(
     private var trailIndex = 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shiftIndicator = ShiftIndicator()
+    private val globeIndicator = GlobeIndicator()
     var typography =
         KeyboardTypography.read(
             context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
@@ -275,7 +276,7 @@ class GestureKeyboardView(
             -1 -> ""
             -2 -> key.spec.label.ifEmpty { "123" }
             -5 -> "⌫"
-            -120 -> "◉"
+            -120 -> "\uD83C\uDF10\uFE0E"
             32 -> "space"
             10 -> "↵"
             else ->
@@ -356,6 +357,10 @@ class GestureKeyboardView(
             paint.textAlign = Paint.Align.CENTER
             if (shiftKey) {
                 shiftIndicator.draw(canvas, rect, shiftMode, theme.text, density)
+                continue
+            }
+            if (key.spec.code == -120) {
+                globeIndicator.draw(canvas, rect, theme.text, sp(typography.keySp.toFloat()), density)
                 continue
             }
             paint.textSize =

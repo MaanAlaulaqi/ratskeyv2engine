@@ -104,7 +104,7 @@ class SymbolPicker(
         grid =
             GridView(context).apply {
                 numColumns = GridView.AUTO_FIT
-                columnWidth = dp(56)
+                columnWidth = dp(104)
                 stretchMode = GridView.STRETCH_COLUMN_WIDTH
                 horizontalSpacing = dp(4)
                 verticalSpacing = dp(4)
@@ -147,11 +147,12 @@ class SymbolPicker(
                     t.text = entry.text
                     t.contentDescription = entry.description
                     t.gravity = Gravity.CENTER
-                    t.textSize = if (mode == "emotes") 17f else 29f
+                    t.maxLines = if (mode == "emotes") 2 else 1
+                    t.textSize = if (mode == "emotes") 34f else 58f
                     t.typeface = if (mode == "emoji") emojiFont else Typeface.DEFAULT
                     t.setTextColor(theme.text)
                     if (old == null) t.background = controlSurface(theme.key)
-                    t.layoutParams = AbsListView.LayoutParams(-1, dp(56))
+                    t.layoutParams = AbsListView.LayoutParams(-1, dp(104))
                     return t
                 }
             }
@@ -366,7 +367,7 @@ class SymbolPicker(
         if (closed) return
         fetchTask?.cancel(false)
         results.reset()
-        grid.columnWidth = dp(if (mode == "emotes") 120 else 56)
+        grid.columnWidth = dp(if (mode == "emotes") 240 else 104)
         // Mark the next request pending before layout callbacks can attempt another fetch.
         fetchMore()
         adapter.notifyDataSetChanged()

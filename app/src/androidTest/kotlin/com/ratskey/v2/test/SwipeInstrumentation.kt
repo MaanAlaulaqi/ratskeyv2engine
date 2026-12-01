@@ -1186,7 +1186,7 @@ class SwipeInstrumentation : Instrumentation() {
         fun beyondFirstBatch(label: String, later: Set<String>) {
             await("$label grid loads") { grid()?.childCount ?: 0 > 0 }
             check(findCandidate("‹") == null && findCandidate("›") == null)
-            repeat(35) {
+            repeat(180) {
                 if (visibleText().any { it in later }) return
                 val g = grid() ?: error("Missing $label grid")
                 g.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
