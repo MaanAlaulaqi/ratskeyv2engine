@@ -13,7 +13,7 @@ Requires JDK 17 and Android SDK platform 35. Gradle 8.9 and Kotlin 2.1.21 are pi
 ./gradlew :engine:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
-APK: `app/build/outputs/apk/debug/ratskeyv2engine-debug.apk`. A tested copy is also saved at `artifacts/ratskeyv2engine-debug.apk`.
+APK: `app/build/outputs/apk/debug/ratskeyv2engine-debug.apk`.
 
 The local `local.properties` points to the installed SDK on this laptop. On another machine,
 set `ANDROID_HOME` or create a local SDK path. Open the project root in Android Studio.
@@ -106,8 +106,6 @@ A quick directional flick also works without waiting for the preview. Arabic com
 question mark are localized. The shortcuts start on function keys and are excluded when
 multiple fingers overlap, keeping the word-recognition engine unchanged.
 
-[Emulator punctuation preview](docs/punctuation-preview-0.1.3.png).
-
 ## Spacebar trackpad (0.1.4)
 
 Hold space to activate cursor control, then drag over the keyboard surface and release.
@@ -119,22 +117,13 @@ stay in place. Password fields do not activate trackpad text snapshots. Ordinary
 remain unchanged. Movement uses system haptic feedback; physical device feel is unverified.
 The snapshot and visible bounds limit navigation in very long/scrolled fields.
 
-[Trackpad screenshot](docs/trackpad-0.1.4.png).
-
 ## Verification
 
-See [docs/PARITY.md](docs/PARITY.md) for how the original Java reference is used in test scope
-and for the limits of the parity claim. To run device smoke tests on a dedicated API 35
-emulator:
-
-```bash
-./tools/test-emulator.sh emulator-5556
-```
-
-This installs and selects the debug IME only on the specified emulator, then injects actual
-multi-pointer touchscreen events into the test editor. Do not run it on a personal phone.
-
-See [the emulator screenshot](docs/emulator-smoke-test.png), [picker design](docs/PICKER-DESIGN.md), and the [final verification record](docs/VERIFICATION.txt).
+The Kotlin engine has regression tests against the original Java behavioral reference.
+Android unit tests cover editor policies and interaction logic; the instrumentation tests
+exercise actual multi-pointer input, editing gestures, cursor navigation and symbol insertion.
+Run the unit tests and build with the Gradle command above. Device tests require a dedicated
+Android emulator configured with the debug IME.
 
 ## Remaining work
 
@@ -147,5 +136,4 @@ accessibility virtual keys, performance on low-end phones and install/upgrade te
 remain important before replacing the original keyboard.
 
 The project carries the original notices and bundled data licenses. Verify inherited
-code and data provenance before publishing a distribution; this project has not been
-published or pushed anywhere.
+code and data provenance before publishing a distribution.

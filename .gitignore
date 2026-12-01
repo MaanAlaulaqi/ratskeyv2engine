@@ -78,3 +78,12 @@ evidence/
 # Kotlin build caches and machine-local toolchain state
 .kotlin/
 mise.local.toml
+
+# Private local development workspace
+/docs/
+/artifacts/
+/mise.toml
+/tools/setup-dev.sh
+/tools/check-env.sh
+/tools/release-apk.sh
+/tools/test-emulator.sh
