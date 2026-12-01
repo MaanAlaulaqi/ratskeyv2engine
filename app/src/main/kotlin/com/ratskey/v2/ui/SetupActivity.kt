@@ -79,6 +79,8 @@ class SetupActivity : Activity() {
                 Triple("auto_correct", "Correct typed words", true),
                 Triple("auto_cap", "Automatic capitalization", true),
                 Triple("auto_space", "Space after punctuation", false),
+                Triple("key_sound", "Sound on keypress", false),
+                Triple("key_vibration", "Vibrate on keypress and gestures", false),
             )
             .forEach { (key, label, default) ->
                 panel.addView(
@@ -144,6 +146,8 @@ class SetupActivity : Activity() {
                     override fun onModifier(code: Int) {}
 
                     override fun onLongPress(key: PositionedKey, capital: Boolean) = false
+
+                    override fun onFeedback(event: com.ratskey.v2.ime.FeedbackEvent) {}
 
                     override fun secondaryHint(key: PositionedKey, capital: Boolean): String? = null
                 },

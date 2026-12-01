@@ -15,6 +15,7 @@ import com.ratskey.engine.GestureTrace
 import com.ratskey.engine.MultiTouchSession
 import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.ime.FeedbackEvent
 import com.ratskey.v2.layout.KeyboardLayout
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
@@ -41,6 +42,8 @@ class GestureKeyboardView(
         fun onModifier(code: Int)
 
         fun onLongPress(key: PositionedKey, capital: Boolean): Boolean
+
+        fun onFeedback(event: FeedbackEvent) {}
 
         fun secondaryHint(key: PositionedKey, capital: Boolean): String? = null
 
@@ -374,6 +377,7 @@ class GestureKeyboardView(
         val pointer =
             Pointer(key, x, y, capital, tracked, modifier, Path().apply { moveTo(x, y) }, color)
         active[id] = pointer
+        events.onFeedback(FeedbackEvent.KEY)
         if (tracked) alpha?.geometry?.let { session.begin(id, event.eventTime, x, y, it, capital) }
         if (modifier && key.spec.code == -1) {
             pointer.consumed = true
@@ -383,14 +387,18 @@ class GestureKeyboardView(
             if (active[id] !== pointer || active.size != 1) return@Runnable
             if (key.spec.code == 46 && events.editingGesturesEnabled()) {
                 pointer.punctuationPreview = true
+                events.onFeedback(FeedbackEvent.HOLD)
             } else if (key.spec.code == -5 && events.editingGesturesEnabled()) {
                 pointer.consumed = true
                 events.onDeleteWord(false)
+                events.onFeedback(FeedbackEvent.HOLD)
             } else if (key.spec.code == 32) {
                 pointer.consumed = true
                 pointer.cursor = events.onTrackpadStart()
+                if (pointer.cursor) events.onFeedback(FeedbackEvent.HOLD)
                 session.discard(id)
             } else if (events.onLongPress(key, capital)) {
+                events.onFeedback(FeedbackEvent.HOLD)
                 pointer.consumed = true
                 session.discard(id)
             }
@@ -458,7 +466,7 @@ class GestureKeyboardView(
         }
         if (pointer.cursor) {
             if (events.onTrackpadMove(x - pointer.lastX, y - pointer.lastY)) {
-                performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                events.onFeedback(FeedbackEvent.CURSOR)
             }
             pointer.lastX = x
             pointer.lastY = y

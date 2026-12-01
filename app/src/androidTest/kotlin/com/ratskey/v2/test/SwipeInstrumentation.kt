@@ -39,6 +39,8 @@ class SwipeInstrumentation : Instrumentation() {
                 .putString("language", "en")
                 .putString("layout", "default")
                 .putBoolean("auto_cap", false)
+                .putBoolean("key_sound", false)
+                .putBoolean("key_vibration", false)
                 .commit()
             val activity =
                 startActivitySync(
@@ -46,6 +48,38 @@ class SwipeInstrumentation : Instrumentation() {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
                     as SetupActivity
+            val settings = targetContext.getSharedPreferences("keyboard_preferences", 0)
+            runOnMainSync {
+                fun findSwitch(view: android.view.View, label: String): android.widget.Switch? {
+                    if (view is android.widget.Switch && view.text.toString() == label) return view
+                    if (view is android.view.ViewGroup)
+                        for (i in 0 until view.childCount) {
+                            findSwitch(view.getChildAt(i), label)?.let {
+                                return it
+                            }
+                        }
+                    return null
+                }
+                val sound =
+                    findSwitch(activity.window.decorView, "Sound on keypress")
+                        ?: error("Missing sound switch")
+                val vibration =
+                    findSwitch(activity.window.decorView, "Vibrate on keypress and gestures")
+                        ?: error("Missing vibration switch")
+                sound.isChecked = true
+                check(
+                    settings.getBoolean("key_sound", false) &&
+                        !settings.getBoolean("key_vibration", false)
+                )
+                sound.isChecked = false
+                vibration.isChecked = true
+                check(
+                    !settings.getBoolean("key_sound", false) &&
+                        settings.getBoolean("key_vibration", false)
+                )
+                vibration.isChecked = false
+            }
+            report.appendLine("PASS feedback preferences toggle independently")
             val normal = activity.findViewById<EditText>(android.R.id.input)
             val password = activity.findViewById<EditText>(android.R.id.edit)
             focus(activity, normal)

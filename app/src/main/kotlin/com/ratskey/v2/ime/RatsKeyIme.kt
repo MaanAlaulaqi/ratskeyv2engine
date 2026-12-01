@@ -33,6 +33,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private var picker: SymbolPicker? = null
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
     private val themes by lazy { ThemeStore(this) }
+    private lateinit var feedback: KeyboardFeedback
+    private val feedbackListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "key_sound" || key == "key_vibration") refreshFeedback()
+        }
     private var layoutOverride = "default"
     private var shift = 0 // off, single, locked
     private var autoShift = false
@@ -44,6 +49,26 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onCreate() {
         super.onCreate()
+        val audio = getSystemService(android.media.AudioManager::class.java)
+        feedback =
+            KeyboardFeedback(
+                { audio?.playSoundEffect(android.media.AudioManager.FX_KEYPRESS_STANDARD) },
+                { event ->
+                    if (::keyboard.isInitialized)
+                        keyboard.performHapticFeedback(
+                            when (event) {
+                                FeedbackEvent.KEY ->
+                                    android.view.HapticFeedbackConstants.KEYBOARD_TAP
+                                FeedbackEvent.HOLD ->
+                                    android.view.HapticFeedbackConstants.LONG_PRESS
+                                FeedbackEvent.CURSOR ->
+                                    android.view.HapticFeedbackConstants.CLOCK_TICK
+                            }
+                        )
+                },
+            )
+        refreshFeedback()
+        prefs.registerOnSharedPreferenceChangeListener(feedbackListener)
         layouts = LayoutRepository(this)
         language = layouts.language(prefs.getString("language", "en") ?: "en")
         recognitionCache = RecognitionCache(DictionaryRepository(applicationContext))
@@ -92,6 +117,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        refreshFeedback()
         if (::keyboard.isInitialized && keyboard.isTrackpadActive) keyboard.resetTouches()
         val nextPolicy = EditorPolicy.from(attribute)
         session.autoCorrect = prefs.getBoolean("auto_correct", true)
@@ -138,6 +164,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun onDestroy() {
+        prefs.unregisterOnSharedPreferenceChangeListener(feedbackListener)
         dismissPopup()
         picker?.close()
         if (::recognitionCache.isInitialized) recognitionCache.close()
@@ -216,6 +243,17 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             if (::keyboard.isInitialized) session.setGeometry(keyboard.recognitionGeometry)
         }
     }
+
+    private fun refreshFeedback() {
+        if (::feedback.isInitialized)
+            feedback.settings =
+                FeedbackSettings(
+                    sound = prefs.getBoolean("key_sound", false),
+                    vibration = prefs.getBoolean("key_vibration", false),
+                )
+    }
+
+    override fun onFeedback(event: FeedbackEvent) = feedback.emit(event)
 
     override fun capital() = shift > 0
 
@@ -372,6 +410,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 val button =
                     chip(KeyAlternates.label(output)) {
                         window.dismiss()
+                        feedback.emit(FeedbackEvent.KEY)
                         session.insertAlternate(output)
                         if (shift == 1) {
                             shift = 0
@@ -379,6 +418,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                             keyboard.invalidate()
                         }
                     }
+                button.isSoundEffectsEnabled = false
                 row.addView(button, LinearLayout.LayoutParams(cell, cell))
             }
             grid.addView(row)
