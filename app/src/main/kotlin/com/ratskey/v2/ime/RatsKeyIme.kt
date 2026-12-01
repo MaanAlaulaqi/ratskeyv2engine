@@ -680,20 +680,30 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                setBackgroundColor(keyboard.theme.deck)
             }
         val window =
             PopupWindow(column, (keyboard.width - dp(16)).coerceAtLeast(dp(220)), -2, false).apply {
-                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(keyboard.theme.deck))
+                setBackgroundDrawable(
+                    android.graphics.drawable.GradientDrawable().apply {
+                        setColor(keyboard.theme.deck)
+                        cornerRadius = dp(16).toFloat()
+                        setStroke(dp(1), keyboard.theme.border)
+                    }
+                )
                 elevation = dp(8).toFloat()
                 isOutsideTouchable = true
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val header =
+            LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                isBaselineAligned = false
+            }
         header.addView(
             android.widget.TextView(this).apply {
                 text = title
                 textSize = 18f
+                gravity = Gravity.CENTER_VERTICAL
                 setTextColor(keyboard.theme.text)
                 setPadding(dp(8), 0, 0, 0)
             },
@@ -705,7 +715,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         )
         column.addView(header)
         actions.chunked(2).forEach { items ->
-            val row = LinearLayout(this)
+            val row = LinearLayout(this).apply { isBaselineAligned = false }
             items.forEach { (label, action) ->
                 row.addView(
                     chip(label) {
