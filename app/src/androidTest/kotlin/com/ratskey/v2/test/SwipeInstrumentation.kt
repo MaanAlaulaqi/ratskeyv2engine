@@ -1295,6 +1295,8 @@ class SwipeInstrumentation : Instrumentation() {
         val before = waitForKeyboard()
         click("☺ Emoji")
         await("symbol browser") { findCandidate("Search") != null }
+        SystemClock.sleep(350) // Wait for the picker frame, not only its accessibility tree.
+        screenshot("picker-search-icon")
         click("Search")
         val searchBoard = waitForKeyboard()
         check(before == searchBoard) { "Search keyboard geometry changed: $before -> $searchBoard" }
