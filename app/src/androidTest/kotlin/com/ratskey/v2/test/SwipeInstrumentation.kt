@@ -1356,7 +1356,8 @@ class SwipeInstrumentation : Instrumentation() {
 
     private fun runPolishAudit(activity: SetupActivity, normal: EditText) {
         val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
-        val oldHeight = if (prefs.contains("keyboard_height_dp")) prefs.getInt("keyboard_height_dp", 0) else null
+        val heightKey = com.ratskey.v2.ui.KeyboardHeightPolicy.PORTRAIT_KEY
+        val oldHeight = if (prefs.contains(heightKey)) prefs.getInt(heightKey, 0) else null
         val layouts = LayoutRepository(targetContext)
         val lang = layouts.language("en")
         fun restart(value: String) {
@@ -1379,45 +1380,65 @@ class SwipeInstrumentation : Instrumentation() {
             }.mapNotNull { it.root }.firstNotNullOfOrNull(::find)
         }
         try {
-            prefs.edit().putInt("keyboard_height_dp", 0).commit()
+            prefs.edit().putInt(heightKey, 0).commit()
             restart("keep")
             val initial = waitForKeyboard()
             val rowCount = layouts.rowCount(lang.layout)
-            val backspace = layouts.build(lang.layout, initial.width(), initial.height() / rowCount)
-                .keys.first { it.spec.code == -5 }.geometry
-            val start = (initial.left + backspace.x + backspace.width / 2f) to
-                (initial.top + backspace.y + backspace.height / 2f)
-            val end = start.first to (start.second - maxOf(180f, backspace.width * .8f))
-            val down = SystemClock.uptimeMillis()
-            inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to start))
-            SystemClock.sleep(35)
-            inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to end))
-            check(prefs.getInt("keyboard_height_dp", 0) == 0) { "Resize applied before pointer release" }
-            SystemClock.sleep(35)
-            inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to end))
-            await("persisted explicit keyboard height") { prefs.getInt("keyboard_height_dp", 0) > 0 }
-            val resized = waitForKeyboard()
-            check(resized.height() > initial.height()) { "Upward resize did not enlarge keyboard" }
-            check(resized.width() == initial.width() && text(normal) == "keep")
+            var resized = initial
+            for (step in 1..4) {
+                val previous = resized
+                val backspace = layouts.build(lang.layout, previous.width(), previous.height() / rowCount)
+                    .keys.first { it.spec.code == -5 }.geometry
+                val start = (previous.left + backspace.x + backspace.width / 2f) to
+                    (previous.top + backspace.y + backspace.height / 2f)
+                val end = start.first to (start.second - maxOf(180f, backspace.width * .8f))
+                val down = SystemClock.uptimeMillis()
+                inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to start))
+                SystemClock.sleep(35)
+                inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to end))
+                check(prefs.getInt(heightKey, 0) == step - 1) { "Resize applied before release" }
+                SystemClock.sleep(35)
+                inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to end))
+                val expected = step % 4
+                await("persisted size step $expected") { prefs.getInt(heightKey, 0) == expected }
+                await("size step $expected laid out") {
+                    val board = waitForKeyboard()
+                    if (step < 4) board.height() > previous.height() else board.height() == initial.height()
+                }
+                resized = waitForKeyboard()
+                check(resized.width() == initial.width() && text(normal) == "keep")
+                check(resized.height() <= initial.height() * 1.20f)
+                screenshot("polish-size-step-$expected")
+                if (step == 3) {
+                    val keys = layouts.build(lang.layout, resized.width(), resized.height() / rowCount).keys
+                    val a = keys.first { it.spec.code == 'a'.code }.geometry
+                    tap(resized.left + a.x + a.width / 2f, resized.top + a.y + a.height / 2f)
+                    await("largest step still types the displayed key") { text(normal) == "keepa" }
+                    val del = keys.first { it.spec.code == -5 }.geometry
+                    tap(resized.left + del.x + del.width / 2f, resized.top + del.y + del.height / 2f)
+                    await("ordinary Backspace remains a single delete") { text(normal) == "keep" }
+                }
+            }
+            check(resized == initial)
             screenshot("polish-resized")
             val a = layouts.build(lang.layout, resized.width(), resized.height() / rowCount)
                 .keys.first { it.spec.code == 'a'.code }.geometry
             tap(resized.left + a.x + a.width / 2f, resized.top + a.y + a.height / 2f)
             await("resized geometry still types the displayed key") { text(normal) == "keepa" }
-            report.appendLine("PASS Backspace upward resize applies on release, persists a larger height without deletion, and keeps key geometry aligned")
+            report.appendLine("PASS Backspace upward resize applies on release, cycles three modest increases then resets on fourth swipe, without deletion; geometry stays aligned")
             await("accessible B key") { accessibleKey("b") != null }
             check(accessibleKey("b")!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await("accessible key inserts exactly once") { text(normal) == "keepab" }
             check(accessibleKey("Backspace")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
             await("accessible Backspace deletes exactly one character") { text(normal) == "keepa" }
             report.appendLine("PASS virtual accessibility letter and Backspace actions work without duplicate input")
-            prefs.edit().putInt("keyboard_height_dp", 0).commit()
+            prefs.edit().putInt(heightKey, 0).commit()
             restart("")
             check(waitForKeyboard().height() == initial.height()) { "Automatic height was not restored" }
             report.appendLine("PASS automatic height preference restores original geometry")
         } finally {
             val edit = prefs.edit()
-            if (oldHeight == null) edit.remove("keyboard_height_dp") else edit.putInt("keyboard_height_dp", oldHeight)
+            if (oldHeight == null) edit.remove(heightKey) else edit.putInt(heightKey, oldHeight)
             edit.commit()
             restart("")
         }

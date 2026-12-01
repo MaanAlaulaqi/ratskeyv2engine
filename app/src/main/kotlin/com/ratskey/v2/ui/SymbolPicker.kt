@@ -18,6 +18,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.ratskey.v2.data.EmoteCatalog
+import com.ratskey.v2.data.EmojiCategory
 import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.SymbolCatalog
 import com.ratskey.v2.data.SymbolEntry
@@ -317,9 +318,8 @@ class SymbolPicker(
                 filterButton("All", "all")
                 filterButton("Recent", "recent")
                 filterButton("Frequent", "frequent")
-                listOf("Faces", "People", "Animals", "Food", "Travel", "Activities", "Objects",
-                    "Symbols", "Flags", "Components").forEachIndexed { index, label ->
-                    filterButton(label, "group:$index")
+                EmojiCategory.entries.forEach { category ->
+                    filterButton(category.label, "group:${category.catalogId}")
                 }
             }
             "unicode" -> {

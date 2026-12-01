@@ -30,6 +30,7 @@ import com.ratskey.v2.data.SymbolRecents
 import com.ratskey.v2.data.SymbolEntry
 import com.ratskey.v2.ui.KeyboardDisplayBar
 import com.ratskey.v2.ui.KeyboardTypography
+import com.ratskey.v2.ui.KeyboardHeightPolicy
 import com.ratskey.v2.ui.NativeUiTokens
 import com.ratskey.v2.ui.SetupActivity
 import com.ratskey.v2.ui.SymbolPicker
@@ -53,8 +54,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private val feedbackListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "key_sound" || key == "key_vibration") refreshFeedback()
-            if (key == "keyboard_height_dp" && ::keyboard.isInitialized)
-                keyboard.post { keyboard.requestedHeightDp = prefs.getInt("keyboard_height_dp", 0) }
+            if (KeyboardHeightPolicy.isPreference(key) && ::keyboard.isInitialized)
+                keyboard.post { keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0) }
             if (TypingPreferences.isPreference(key) && ::session.isInitialized)
                 session.updateTypingPreferences(TypingPreferences.read(prefs))
             if (KeyboardTypography.isPreference(key) && ::keyboard.isInitialized) {
@@ -109,6 +110,10 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onCreate() {
         super.onCreate()
+        // RC1 stored an absolute height that could make the keyboard huge. Never migrate that
+        // number into the cyclic size preference.
+        if (prefs.contains(KeyboardHeightPolicy.LEGACY_DP_KEY))
+            prefs.edit().remove(KeyboardHeightPolicy.LEGACY_DP_KEY).apply()
         val audio = getSystemService(android.media.AudioManager::class.java)
         feedback =
             KeyboardFeedback(
@@ -324,6 +329,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     private fun renderLayout() {
         if (!::keyboard.isInitialized) return
+        keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0)
         val (display, alpha) = layouts.names(language, layoutOverride)
         val selected =
             when {
@@ -446,11 +452,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onResizeKeyboard(dy: Float): Boolean {
         if (editorPolicy.password || !::keyboard.isInitialized) return false
-        val request = keyboard.heightRequestForDrag(dy)
-        // Upward drag is consumed even at the maximum, rather than deleting a character.
-        if (request != null) keyboard.post {
-            prefs.edit().putInt("keyboard_height_dp", request).apply()
-            keyboard.requestedHeightDp = request
+        val key = keyboard.heightPreferenceKey()
+        val step = KeyboardHeightPolicy.nextLevel(prefs.getInt(key, 0))
+        keyboard.post {
+            prefs.edit().putInt(key, step).apply()
+            keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0)
         }
         return true
     }

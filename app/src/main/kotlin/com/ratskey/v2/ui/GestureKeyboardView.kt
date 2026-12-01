@@ -198,28 +198,26 @@ class GestureKeyboardView(
     }
 
     private val density = resources.displayMetrics.density
-    var requestedHeightDp = context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
-        .getInt("keyboard_height_dp", 0)
+    var heightStep = KeyboardHeightPolicy.normalize(
+        context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
+            .getInt(heightPreferenceKey(), KeyboardHeightPolicy.SMALLEST))
         set(value) {
-            val next = value.coerceAtLeast(0)
+            val next = KeyboardHeightPolicy.normalize(value)
             if (field == next) return
             field = next
             requestLayout()
         }
     private var deferredHeightLayout = false
 
+    fun heightPreferenceKey(): String = KeyboardHeightPolicy.preferenceKey(
+        resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+    )
+
     private fun screenBudget(): Int = KeyboardHeightPolicy.screenBudgetPx(
         resources.displayMetrics.heightPixels,
         resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
         (NativeUiTokens.toolbarHeightDp * density).roundToInt(),
     )
-
-    fun heightRequestForDrag(dy: Float): Int? {
-        val rows = layouts.rowCount(displayName)
-        val requested = KeyboardHeightPolicy.requestedFromDrag(height, dy, density, rows, screenBudget())
-        val resolved = KeyboardHeightPolicy.rowHeightPx(requested, density, rows, rowHeight, screenBudget())
-        return requested.takeIf { resolved * rows > height }
-    }
 
     private fun retryHeightLayout() {
         deferredHeightLayout = false
@@ -299,7 +297,7 @@ class GestureKeyboardView(
         val nextRowHeight =
             previewHeightDp?.let {
                 (it * density / layouts.rowCount(displayName)).roundToInt().coerceAtLeast(1)
-            } ?: KeyboardHeightPolicy.rowHeightPx(requestedHeightDp, density,
+            } ?: KeyboardHeightPolicy.rowHeightPx(heightStep,
                 layouts.rowCount(displayName), automaticRowHeight, screenBudget())
         // A preference change must not invalidate live gesture geometry between DOWN and UP.
         // Defer only the new height, not an actual rotation or a requested layout switch.

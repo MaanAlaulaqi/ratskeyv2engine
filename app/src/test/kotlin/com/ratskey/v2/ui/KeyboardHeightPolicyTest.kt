@@ -30,37 +30,41 @@ class KeyboardHeightPolicyTest {
     }
 
     @Test
-    fun autoHeightIsExactlyTheExistingRowGeometry() {
-        assertEquals(113, KeyboardHeightPolicy.rowHeightPx(0, 2.5f, 4, 113, 650))
-        assertEquals(113, KeyboardHeightPolicy.rowHeightPx(0, 2.5f, 5, 113, 650))
+    fun smallestIsExactlyTheAcceptedAutomaticGeometry() {
+        assertEquals(113, KeyboardHeightPolicy.rowHeightPx(0, 4, 113, 650))
+        assertEquals(113, KeyboardHeightPolicy.rowHeightPx(0, 5, 113, 650))
     }
 
     @Test
-    fun customHeightKeepsRowsUsableAndWithinAvailableBudget() {
-        assertEquals(96, KeyboardHeightPolicy.rowHeightPx(10, 2f, 4, 100, 700))
-        assertEquals(175, KeyboardHeightPolicy.rowHeightPx(1000, 2f, 4, 100, 700))
-        assertEquals(64, KeyboardHeightPolicy.rowHeightPx(1000, 2f, 5, 100, 320))
-        assertEquals(53, KeyboardHeightPolicy.rowHeightPx(1000, 2f, 6, 100, 320))
+    fun threeModestIncreasesThenFourthSwipeResets() {
+        var step = 0
+        val heights = mutableListOf<Int>()
+        repeat(4) {
+            step = KeyboardHeightPolicy.nextLevel(step)
+            heights += KeyboardHeightPolicy.rowHeightPx(step, 4, 100, 700)
+        }
+        assertEquals(listOf(106, 112, 118, 100), heights)
+        assertEquals(0, step)
     }
 
     @Test
-    fun requestedTotalHeightResolvesToSharedIntegerRowsInDifferentLayouts() {
-        val requestedDp = 280
-        val fourRows = KeyboardHeightPolicy.rowHeightPx(requestedDp, 2f, 4, 110, 700)
-        val fiveRows = KeyboardHeightPolicy.rowHeightPx(requestedDp, 2f, 5, 110, 700)
-        assertEquals(560, fourRows * 4)
-        assertEquals(560, fiveRows * 5)
-        assertTrue(KeyboardHeightPolicy.rowHeightPx(283, 2f, 5, 110, 700) * 5 <= 700)
+    fun invalidOrLegacyAbsoluteValuesCannotEnlargeKeyboard() {
+        for (value in listOf(-1, 4, 400, Int.MAX_VALUE)) {
+            assertEquals(0, KeyboardHeightPolicy.normalize(value))
+            assertEquals(100, KeyboardHeightPolicy.rowHeightPx(value, 4, 100, 700))
+        }
     }
 
     @Test
-    fun upwardDragIncreasesPreferenceButClampsAtScreenLimit() {
-        val request = KeyboardHeightPolicy.requestedFromDrag(400, -100f, 2f, 4, 600)
-        assertEquals(250, request)
-        assertEquals(125, KeyboardHeightPolicy.rowHeightPx(request, 2f, 4, 100, 600))
-        val capped = KeyboardHeightPolicy.requestedFromDrag(400, -1000f, 2f, 4, 600)
-        assertEquals(300, capped)
-        assertEquals(600, KeyboardHeightPolicy.rowHeightPx(capped, 2f, 4, 100, 600) * 4)
+    fun repeatedCyclesNeverAccumulateAndRespectScreenBudget() {
+        var step = 0
+        repeat(100) {
+            step = KeyboardHeightPolicy.nextLevel(step)
+            val row = KeyboardHeightPolicy.rowHeightPx(step, 4, 100, 440)
+            assertTrue(row in 100..110)
+        }
+        assertEquals(0, step)
+        assertNotEquals(KeyboardHeightPolicy.preferenceKey(false), KeyboardHeightPolicy.preferenceKey(true))
     }
 
     @Test

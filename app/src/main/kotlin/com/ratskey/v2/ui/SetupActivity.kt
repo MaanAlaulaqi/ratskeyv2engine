@@ -33,7 +33,7 @@ class SetupActivity : Activity() {
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (KeyboardSelection.isSelectionPreference(key) && ::preview.isInitialized)
                 preview.post { refreshSelection() }
-            if ((key == "picker_density" || key == "keyboard_height_dp") && ::heightButton.isInitialized)
+            if ((key == "picker_density" || KeyboardHeightPolicy.isPreference(key)) && ::heightButton.isInitialized)
                 heightButton.post { refreshSizing() }
         }
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
@@ -130,12 +130,12 @@ class SetupActivity : Activity() {
         densityButton = button("") { chooseDensity() }
         appearance.addView(densityButton)
         heightButton = button("") {
-            prefs.edit().putInt("keyboard_height_dp", 0).apply()
+            prefs.edit().putInt(heightPreferenceKey(), 0).remove(KeyboardHeightPolicy.LEGACY_DP_KEY).apply()
             refreshSizing()
         }
         appearance.addView(heightButton)
         appearance.addView(TextView(this).apply {
-            text = "Drag upward from Backspace to adjust height. Reset restores automatic sizing."
+            text = "Swipe upward from Backspace to cycle through small height changes. The fourth swipe resets to smallest."
             textSize = 13f
             setTextColor(chrome.mutedText)
             setPadding(dp(8), dp(4), dp(8), dp(6))
@@ -310,15 +310,19 @@ class SetupActivity : Activity() {
         dialog.show()
     }
 
+    private fun heightPreferenceKey() = KeyboardHeightPolicy.preferenceKey(
+        resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+    )
+
     private fun refreshSizing() {
         val comfortable = prefs.getString("picker_density", "compact") == "comfortable"
         densityButton.text = "Symbol density · " + (if (comfortable) "Comfortable" else "Compact") + "  ›"
-        val height = prefs.getInt("keyboard_height_dp", 0)
-        heightButton.text = if (height > 0) "Reset keyboard height · ${height}dp" else
-            "Keyboard height · Automatic"
-        heightButton.isEnabled = height > 0
-        heightButton.alpha = if (height > 0) 1f else .8f
-        if (::preview.isInitialized) preview.requestedHeightDp = height
+        val step = KeyboardHeightPolicy.normalize(prefs.getInt(heightPreferenceKey(), 0))
+        heightButton.text = if (step > 0) "Reset keyboard height · ${KeyboardHeightPolicy.label(step)}" else
+            "Keyboard height · Smallest"
+        heightButton.isEnabled = step > 0
+        heightButton.alpha = if (step > 0) 1f else .8f
+        if (::preview.isInitialized) preview.heightStep = step
     }
 
     private fun chooseDensity() {
