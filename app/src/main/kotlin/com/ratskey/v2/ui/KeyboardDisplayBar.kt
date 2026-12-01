@@ -19,12 +19,19 @@ import com.ratskey.v2.data.KeyboardTheme
 /** Independent idle tools and a flat, ranked candidate strip. Reuses cells on each recognition. */
 internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
     LinearLayout(context) {
-    data class Item(val label: String, val action: () -> Unit, val enabled: Boolean = true)
+    data class Item(
+        val label: String,
+        val action: () -> Unit,
+        val enabled: Boolean = true,
+        val description: String? = null,
+        val sectionHeading: Boolean = false,
+    )
 
     enum class Mode {
         TOOLS,
         CANDIDATES,
         STATUS,
+        SEARCH,
     }
 
     private val pool = mutableListOf<Cell>()
@@ -44,10 +51,17 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             isFillViewport = true
             addView(suggestions, FrameLayout.LayoutParams(-2, -1))
         }
+    private val searchPrefix = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+    }
     private val content =
-        FrameLayout(context).apply {
-            addView(tools, FrameLayout.LayoutParams(-1, -1))
-            addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            addView(tools, LayoutParams(0, -1, 1f))
+            addView(searchPrefix, LayoutParams(-2, -1))
+            addView(scroll, LayoutParams(0, -1, 1f))
         }
     private val menu =
         Cell(context).apply {
@@ -57,6 +71,7 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             setOnClickListener { menuAction() }
         }
     private var theme: KeyboardTheme? = null
+    private var tokens: NativeUiTokens? = null
     private var typography = KeyboardTypography()
     private var mode = Mode.TOOLS
     private var previousLabels = emptyList<String>()
@@ -83,6 +98,7 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
         if (this.theme == theme && this.typography == typography) return
         this.theme = theme
         this.typography = typography
+        tokens = NativeUiTokens.from(theme, typography)
         menu.setTextColor(theme.text)
         menu.textSize = 23f
         menu.separatorColor = theme.border
@@ -96,16 +112,18 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
 
     fun render(nextMode: Mode, items: List<Item>) {
         val palette = theme ?: return
-        val parent = if (nextMode == Mode.TOOLS) tools else suggestions
-        val other = if (nextMode == Mode.TOOLS) suggestions else tools
         if (mode != nextMode) {
-            other.removeAllViews()
-            parent.removeAllViews()
+            tools.removeAllViews()
+            suggestions.removeAllViews()
+            searchPrefix.removeAllViews()
             mode = nextMode
         }
         tools.visibility = if (mode == Mode.TOOLS) View.VISIBLE else View.GONE
+        searchPrefix.visibility = if (mode == Mode.SEARCH) View.VISIBLE else View.GONE
         scroll.visibility = if (mode == Mode.TOOLS) View.GONE else View.VISIBLE
         for ((index, item) in items.withIndex()) {
+            val pinned = mode == Mode.SEARCH && index < 2
+            val parent = if (pinned) searchPrefix else if (mode == Mode.TOOLS) tools else suggestions
             val cell =
                 pool.getOrNull(index)
                     ?: Cell(context).also {
@@ -117,7 +135,12 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
                 parent.addView(cell)
             }
             val params = cell.layoutParams as? LayoutParams ?: LayoutParams(-2, -1)
-            val width = if (mode == Mode.TOOLS) 0 else -2
+            val width = when {
+                pinned && index == 0 -> dp(66)
+                pinned -> dp(118)
+                mode == Mode.TOOLS -> 0
+                else -> -2
+            }
             val weight = if (mode == Mode.TOOLS) 1f else 0f
             if (params.width != width || params.height != -1 || params.weight != weight) {
                 params.width = width
@@ -127,21 +150,28 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             }
             val primary = mode == Mode.CANDIDATES && index == 0 && !item.label.startsWith("+ ")
             cell.text = item.label
+            cell.contentDescription = item.description ?: item.label
+            if (android.os.Build.VERSION.SDK_INT >= 28) cell.isAccessibilityHeading = item.sectionHeading
             cell.textSize =
                 if (mode == Mode.CANDIDATES) typography.candidateSp.toFloat()
                 else typography.toolbarSp.toFloat()
-            cell.setTypeface(Typeface.DEFAULT, if (primary) Typeface.BOLD else Typeface.NORMAL)
-            cell.setTextColor(if (primary) readableAccent(palette) else palette.text)
+            cell.setTypeface(Typeface.DEFAULT, if (primary || item.sectionHeading) Typeface.BOLD else Typeface.NORMAL)
+            cell.setTextColor(when {
+                primary -> readableAccent(palette)
+                item.sectionHeading -> tokens?.highlightText ?: palette.text
+                !item.enabled && mode == Mode.SEARCH -> tokens?.mutedText ?: palette.text
+                else -> palette.text
+            })
             cell.markerColor = if (primary) readableAccent(palette) else 0
             cell.separatorColor = palette.border
             cell.separator = index != items.lastIndex
             cell.setPadding(
-                dp(if (mode == Mode.CANDIDATES) 15 else 6),
+                dp(if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
                 0,
-                dp(if (mode == Mode.CANDIDATES) 15 else 6),
+                dp(if (mode == Mode.CANDIDATES) 15 else if (mode == Mode.SEARCH) 10 else 6),
                 0,
             )
-            cell.minWidth = if (mode == Mode.CANDIDATES) dp(56) else 0
+            cell.minWidth = if (mode == Mode.CANDIDATES) dp(56) else if (mode == Mode.SEARCH && !pinned) dp(44) else 0
             cell.isEnabled = item.enabled
             cell.isClickable = item.enabled
             cell.setOnClickListener(
@@ -151,7 +181,7 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             cell.invalidate()
         }
         for (i in items.size until pool.size) pool[i].visibility = View.GONE
-        val labels = items.map { it.label }
+        val labels = if (mode == Mode.SEARCH) items.drop(2).map { it.label } else items.map { it.label }
         if (labels != previousLabels) scroll.scrollTo(0, 0)
         previousLabels = labels
     }

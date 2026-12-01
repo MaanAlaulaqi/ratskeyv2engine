@@ -104,6 +104,9 @@ class GestureKeyboardView(
     private val trackpad = TrackpadTouchController(this, events)
     val isTrackpadActive: Boolean
         get() = trackpad.active
+    /** Presentation may switch only after the last touch and trackpad grace have settled. */
+    val hasActiveInteraction: Boolean
+        get() = active.isNotEmpty() || trackpad.active || symbolDrag != null
 
     private data class FinishedTrail(val path: Path, val color: Int)
 

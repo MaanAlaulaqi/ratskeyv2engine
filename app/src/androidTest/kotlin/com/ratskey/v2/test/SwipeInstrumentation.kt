@@ -28,6 +28,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var formattingAuditOnly = false
     private var pickerAuditOnly = false
     private var motionReplayOnly = false
+    private var coreAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -37,6 +38,7 @@ class SwipeInstrumentation : Instrumentation() {
         fieldAuditOnly = arguments?.getString("fieldAuditOnly") == "true"
         pickerAuditOnly = arguments?.getString("pickerAuditOnly") == "true"
         motionReplayOnly = arguments?.getString("motionReplayOnly") == "true"
+        coreAuditOnly = arguments?.getString("coreAuditOnly") == "true"
         formattingAuditOnly = arguments?.getString("formattingAuditOnly") == "true"
         start()
     }
@@ -48,7 +50,9 @@ class SwipeInstrumentation : Instrumentation() {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
             }
-            LanguageAudit.run(targetContext, report)
+            runOnMainSync { SearchQueryAudit.run(targetContext) }
+            report.appendLine("PASS isolated search InputConnection composition, selection, deletion and closure")
+            if (!coreAuditOnly) LanguageAudit.run(targetContext, report)
             runLayoutPreferenceAudit()
             if (languageAuditOnly) {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
@@ -67,7 +71,7 @@ class SwipeInstrumentation : Instrumentation() {
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
-            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly || pickerAuditOnly || formattingAuditOnly) {
+            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly || pickerAuditOnly || formattingAuditOnly || coreAuditOnly) {
                 val activity =
                     startActivitySync(
                         Intent(targetContext, SetupActivity::class.java)
@@ -76,7 +80,9 @@ class SwipeInstrumentation : Instrumentation() {
                         as SetupActivity
                 val normal = activity.findViewById<EditText>(android.R.id.input)
                 focus(activity, normal)
-                if (formattingAuditOnly) {
+                if (coreAuditOnly) {
+                    runCoreSearchAudit(activity, normal)
+                } else if (formattingAuditOnly) {
                     runFormattingAudit(activity, normal)
                 } else if (pickerAuditOnly) {
                     runPickerAudit(normal)
@@ -1116,19 +1122,25 @@ class SwipeInstrumentation : Instrumentation() {
             SystemClock.sleep(700)
             waitForIdleSync()
             screenshot("unicode-picker")
-            val mathButton = findCandidate("Math") ?: error("Math filter disappeared")
+            fun mathCell(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                if (node.className?.toString() == "android.widget.GridView") return node.getChild(0)
+                for (i in 0 until node.childCount) node.getChild(i)?.let { mathCell(it)?.let { return it } }
+                return null
+            }
+            val cell = uiAutomation.windows.mapNotNull { it.root }.firstNotNullOfOrNull(::mathCell)
+                ?: error("First mathematical operator cell unavailable")
             val mathBounds = Rect()
-            mathButton.getBoundsInScreen(mathBounds)
-            val density = targetContext.resources.displayMetrics.density
-            tap(mathBounds.left + 32 * density, mathBounds.bottom + 34 * density)
+            cell.getBoundsInScreen(mathBounds)
+            tap(mathBounds.exactCenterX(), mathBounds.exactCenterY())
             await("Unicode tile inserts the expected scalar") { text(normal) == "∀" }
-            report.appendLine("PASS enlarged emoji and Unicode picker controls")
+            report.appendLine("PASS readable emoji/Unicode picker controls and exact raw mathematical scalar insertion")
             // Run the timing-sensitive legacy case last so emulator dispatch latency
             // cannot hide evidence for the independent application checks.
             await("close symbol picker") {
                 findCandidate("×")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
             waitForKeyboard()
+            runCoreSearchAudit(activity, normal)
             setEditor("abcdefghij", 10)
             val graceDown = SystemClock.uptimeMillis()
             inject(graceDown, graceDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
@@ -1178,6 +1190,121 @@ class SwipeInstrumentation : Instrumentation() {
                 },
             )
         }
+    }
+
+    /** Live integrated test: actual editor, shared keyboard and local query destination. */
+    private fun runCoreSearchAudit(activity: SetupActivity, normal: EditText) {
+        val layouts = LayoutRepository(targetContext)
+        val lang = layouts.language("en")
+        val password = activity.findViewById<EditText>(android.R.id.edit)
+        fun nodes(): Sequence<AccessibilityNodeInfo> {
+            fun children(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+                yield(node)
+                for (i in 0 until node.childCount) node.getChild(i)?.let { yieldAll(children(it)) }
+            }
+            return uiAutomation.windows.asSequence().filter {
+                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }.mapNotNull { it.root }.flatMap { children(it) }
+        }
+        fun has(label: String) = nodes().any { it.text?.toString() == label }
+        fun scrollSearch(forward: Boolean): Boolean =
+            nodes().filter { it.className?.toString() == "android.widget.HorizontalScrollView" }
+                .any { it.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) }
+        fun click(label: String, scroll: Boolean = false, forward: Boolean = true) {
+            await("search control $label") {
+                val item = findCandidate(label)
+                if (item?.isVisibleToUser == true &&
+                    item.performAction(AccessibilityNodeInfo.ACTION_CLICK)) true
+                else {
+                    if (scroll) scrollSearch(forward)
+                    false
+                }
+            }
+        }
+        fun press(board: Rect, code: Int) {
+            val layout = layouts.build(lang.layout, board.width(), board.height() / layouts.rowCount(lang.layout))
+            val key = layout.keys.first { it.spec.code == code }.geometry
+            tap(board.left + key.x + key.width / 2f, board.top + key.y + key.height / 2f)
+        }
+        fun enterQuery(board: Rect, query: String) {
+            query.forEach { press(board, it.code) }
+            await("query '$query' in contextual toolbar") { has("Search: ${query}│") }
+        }
+        fun firstGroup() = nodes().mapNotNull { it.text?.toString() }.firstOrNull {
+            it == "Emoji" || it == "Unicode" || it == "Emotes"
+        }
+        runOnMainSync {
+            normal.setText("")
+            normal.setSelection(0)
+            activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            password.setText("")
+        }
+        focus(activity, normal)
+        val before = waitForKeyboard()
+        click("☺ Emoji")
+        await("symbol browser") { findCandidate("Search") != null }
+        click("Search")
+        val searchBoard = waitForKeyboard()
+        check(before == searchBoard) { "Search keyboard geometry changed: $before -> $searchBoard" }
+        await("empty local search") { has("Search: │") }
+        enterQuery(searchBoard, "cat")
+        check(text(normal).isEmpty()) { "Query leaked into normal editor" }
+        await("emoji-priority grouped results") { firstGroup() == "Emoji" }
+        val emoji = com.ratskey.v2.data.SymbolCatalog(targetContext).use {
+            it.emojiPage("cat", null, 0, 48).first().text
+        }
+        click(emoji, scroll = true)
+        await("first selected emoji inserts once") { text(normal) == emoji }
+        check(waitForKeyboard() == before)
+        check(has("Search: cat│")) { "Selection unexpectedly discarded the query" }
+        click(emoji, scroll = true)
+        await("second selected emoji inserts once") { text(normal) == emoji + emoji }
+        check(waitForKeyboard() == before)
+        report.appendLine("PASS same keyboard geometry, isolated typed query, priority-group search and repeated emoji insertion without closing")
+        screenshot("core-search-results")
+
+        click("Clear", scroll = true, forward = false)
+        await("cleared query with no results") { has("Search: │") && firstGroup() == null }
+        check(text(normal) == emoji + emoji)
+        click("‹ Browse", scroll = true, forward = false)
+        await("back returns to browser") { findCandidate("Search") != null }
+        click("Unicode")
+        click("Search")
+        val secondBoard = waitForKeyboard()
+        check(secondBoard == before)
+        enterQuery(secondBoard, "plus")
+        await("Unicode-priority grouped results") { firstGroup() == "Unicode" }
+        check(text(normal) == emoji + emoji)
+        screenshot("core-unicode-search")
+        click("‹ Browse", scroll = true, forward = false)
+        await("search Back returns to Unicode browser") { findCandidate("Search") != null }
+        click("×")
+        check(waitForKeyboard() == before)
+        check(text(normal) == emoji + emoji)
+        press(before, 'b'.code)
+        await("normal typing restored") { text(normal) == emoji + emoji + "b" }
+        report.appendLine("PASS clear/back and Unicode-first grouped search preserve the host; normal typing resumes")
+
+        // Begin another query, then replace the editor with the actual password field.
+        // Pending or completed results must not survive the editor/session change.
+        click("☺ Emoji")
+        click("Search")
+        val thirdBoard = waitForKeyboard()
+        enterQuery(thirdBoard, "cat")
+        focus(activity, password)
+        val passwordBoard = waitForKeyboard()
+        await("password removes search state and emoji affordance") {
+            nodes().none { it.text?.toString()?.startsWith("Search:") == true } &&
+                findCandidate("☺ Emoji") == null && findCandidate("Copy") == null
+        }
+        press(passwordBoard, 'a'.code)
+        await("password receives only literal key") { text(password) == "a" }
+        check(text(normal) == emoji + emoji + "b")
+        focus(activity, normal)
+        check(waitForKeyboard() == before)
+        check(nodes().none { it.text?.toString()?.startsWith("Search:") == true })
+        report.appendLine("PASS editor change clears pending query and results; password stays literal and search-free")
     }
 
     private fun runPickerAudit(normal: EditText) {
@@ -1230,7 +1357,11 @@ class SwipeInstrumentation : Instrumentation() {
                 screenshot("unicode-continuous")
                 click("All")
                 await("Unicode filter resets to first entries") {
-                    val first = it.unicodePage("", "all", 0, 20).map { entry -> entry.text }.toSet()
+                    val first = it.unicodePage("", "all", 0, 20).flatMap { entry ->
+                        val cp = entry.text.codePointAt(0)
+                        listOf(entry.text, "U+" + cp.toString(16).uppercase().padStart(4, '0'),
+                            "◌" + entry.text)
+                    }.toSet()
                     visibleText().any { text -> text in first }
                 }
                 report.appendLine("PASS Unicode filter resets the continuous grid")
@@ -1249,6 +1380,9 @@ class SwipeInstrumentation : Instrumentation() {
             later.getBoundsInScreen(bounds)
             tap(bounds.exactCenterX(), bounds.exactCenterY())
             await("later emote inserts") { text(normal) == value }
+            check(grid() != null) { "Selecting an emote closed the picker" }
+            tap(bounds.exactCenterX(), bounds.exactCenterY())
+            await("same emote inserts again without closing") { text(normal) == value + value }
             click("×")
             waitForKeyboard()
             report.appendLine("PASS entry beyond original page inserts into host editor")
