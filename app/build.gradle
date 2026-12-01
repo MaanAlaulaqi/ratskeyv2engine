@@ -14,8 +14,8 @@ android {
         applicationId 'com.ratskey.v2engine'
         minSdk 23
         targetSdk 35
-        versionCode 16
-        versionName '0.1.15'
+        versionCode 17
+        versionName '0.1.16'
         testInstrumentationRunner 'com.ratskey.v2.test.SwipeInstrumentation'
     }
     buildTypes {

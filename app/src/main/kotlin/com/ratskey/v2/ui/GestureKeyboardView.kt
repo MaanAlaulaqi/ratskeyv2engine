@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.view.MotionEvent
@@ -109,6 +110,8 @@ class GestureKeyboardView(
     private val finishedTrails = mutableListOf<FinishedTrail>()
     private var trailIndex = 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val labelMeasure = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val labelBounds = Rect()
     private val shiftIndicator = ShiftIndicator()
     private val globeIndicator = GlobeIndicator()
     var typography =
@@ -118,6 +121,7 @@ class GestureKeyboardView(
         set(value) {
             if (field == value) return
             field = value
+            rebuildVisuals()
             invalidate()
         }
 
@@ -161,12 +165,15 @@ class GestureKeyboardView(
     private var builtDisplay = ""
     private var builtAlpha = ""
 
+    private data class TextVisual(val value: String, val size: Float, val baseline: Float)
+    private data class KeyText(val label: TextVisual, val hint: TextVisual?)
+
     private data class VisualKey(
         val key: PositionedKey,
         val rect: RectF,
         val shader: Shader?,
-        val hint: String?,
-        val capitalHint: String?,
+        val normalText: KeyText,
+        val capitalText: KeyText,
     )
 
     private var visualKeys: List<VisualKey> = emptyList()
@@ -254,8 +261,8 @@ class GestureKeyboardView(
                     key,
                     rect,
                     shader,
-                    events.secondaryHint(key, false),
-                    events.secondaryHint(key, true),
+                    fitKeyText(key, rect, false),
+                    fitKeyText(key, rect, true),
                 )
             }
     }
@@ -270,7 +277,7 @@ class GestureKeyboardView(
         rebuild(w)
     }
 
-    private fun label(key: PositionedKey): String {
+    private fun label(key: PositionedKey, capital: Boolean): String {
         val code = key.spec.code
         return when (code) {
             -1 -> ""
@@ -283,11 +290,58 @@ class GestureKeyboardView(
                 key.spec.label
                     .ifEmpty { if (code >= 0) String(Character.toChars(code)) else "" }
                     .let {
-                        if (events.capital() && code >= 0 && Character.isLetter(code))
+                        if (capital && code >= 0 && Character.isLetter(code))
                             it.uppercase()
                         else it
                     }
         }
+    }
+
+    /** Measure the actual ink, not the font line box. Cache both cases off the touch path. */
+    private fun fitKeyText(key: PositionedKey, rect: RectF, capital: Boolean): KeyText {
+        val padding = 1.5f * density
+        val availableWidth = (rect.width() - 2 * padding).coerceAtLeast(1f)
+        val hintValue = events.secondaryHint(key, capital)
+        var mainTop = rect.top + padding
+        val hint = hintValue?.takeIf { it.isNotEmpty() }?.let { value ->
+            val requested = minOf(sp(typography.hintSp.toFloat()), rect.height() * .29f)
+            labelMeasure.textSize = requested
+            labelMeasure.getTextBounds(value, 0, value.length, labelBounds)
+            labelMeasure.textSize =
+                KeyLabelSizing.fit(
+                    requested,
+                    maxOf(labelMeasure.measureText(value), labelBounds.width().toFloat()),
+                    labelBounds.height().toFloat(),
+                    (availableWidth - 2 * density).coerceAtLeast(1f),
+                    rect.height() * .28f,
+                )
+            labelMeasure.getTextBounds(value, 0, value.length, labelBounds)
+            val baseline = rect.top + 2 * density - labelBounds.top
+            mainTop = (baseline + labelBounds.bottom + padding).coerceAtLeast(mainTop)
+            TextVisual(value, labelMeasure.textSize, baseline)
+        }
+        val text = label(key, capital)
+        // Space and mode labels were 15sp against 21sp letters; keep that hierarchy at 2x.
+        val requested = sp(typography.keySp * if (key.spec.code == 32 || key.spec.code == -2) 15f / 21f else 1f)
+        labelMeasure.textSize = requested
+        labelMeasure.getTextBounds(text, 0, text.length, labelBounds)
+        val mainBottom = rect.bottom - padding
+        labelMeasure.textSize =
+            KeyLabelSizing.fit(
+                requested,
+                maxOf(labelMeasure.measureText(text), labelBounds.width().toFloat()),
+                labelBounds.height().toFloat(),
+                availableWidth,
+                (mainBottom - mainTop).coerceAtLeast(1f),
+            )
+        labelMeasure.getTextBounds(text, 0, text.length, labelBounds)
+        val preferred = rect.centerY() - (labelMeasure.ascent() + labelMeasure.descent()) / 2
+        val minBaseline = mainTop - labelBounds.top
+        val maxBaseline = mainBottom - labelBounds.bottom
+        val baseline =
+            if (minBaseline <= maxBaseline) preferred.coerceIn(minBaseline, maxBaseline)
+            else (minBaseline + maxBaseline) / 2
+        return KeyText(TextVisual(text, labelMeasure.textSize, baseline), hint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -324,7 +378,6 @@ class GestureKeyboardView(
         }
         for (visual in visualKeys) {
             val key = visual.key
-            val g = key.geometry
             val pressed =
                 symbolTarget == key || active.values.any { it.highlighted == key && !it.consumed }
             paint.color =
@@ -360,39 +413,17 @@ class GestureKeyboardView(
                 continue
             }
             if (key.spec.code == -120) {
-                globeIndicator.draw(canvas, rect, theme.text, sp(typography.keySp.toFloat()), density)
+                globeIndicator.draw(canvas, rect, theme.text, sp(typography.keySp / 2f), density)
                 continue
             }
-            paint.textSize =
-                minOf(
-                    g.height * .53f,
-                    sp(
-                        if (key.spec.code == 32 || key.spec.code == -2)
-                            typography.toolbarSp.toFloat()
-                        else typography.keySp.toFloat()
-                    ),
-                )
-            val hint = if (events.capital()) visual.capitalHint else visual.hint
-            val keyLabel = label(key)
-            val measured = paint.measureText(keyLabel)
-            val available = (rect.width() - 6 * density).coerceAtLeast(1f)
-            if (measured > available) paint.textSize *= available / measured
-            canvas.drawText(
-                keyLabel,
-                rect.centerX(),
-                rect.centerY() - (paint.ascent() + paint.descent()) / 2,
-                paint,
-            )
-            if (!hint.isNullOrEmpty()) {
-                paint.textSize = minOf(sp(typography.hintSp.toFloat()), g.height * .29f)
+            val text = if (events.capital()) visual.capitalText else visual.normalText
+            paint.textSize = text.label.size
+            canvas.drawText(text.label.value, rect.centerX(), text.label.baseline, paint)
+            text.hint?.let { hint ->
+                paint.textSize = hint.size
                 paint.textAlign = Paint.Align.RIGHT
                 paint.alpha = 200
-                canvas.drawText(
-                    hint,
-                    rect.right - 4 * density,
-                    rect.top + 3 * density - paint.ascent(),
-                    paint,
-                )
+                canvas.drawText(hint.value, rect.right - 3 * density, hint.baseline, paint)
                 paint.alpha = 255
             }
         }
