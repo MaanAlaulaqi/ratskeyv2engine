@@ -1423,36 +1423,73 @@ class SwipeInstrumentation : Instrumentation() {
         }
     }
 
-    /** Find the exact catalog identity in the visible IME grid, not child index or old tile size. */
+    /**
+     * Unicode TextView cells are not consistently exposed by Android accessibility. Verify the
+     * selected Math catalog and tap its first actual tile; prefer matching node identity when
+     * geometry agrees, otherwise derive the center from the visible GridView and density policy.
+     */
     private fun tapExactPickerGlyph(
         expected: com.ratskey.v2.data.SymbolEntry,
         normal: EditText,
         expectedHost: String,
     ) {
-        fun locate(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-            if (node.isVisibleToUser &&
-                (node.contentDescription?.toString() == expected.description ||
-                    node.text?.toString() == expected.text)) {
+        check(expected.text == "∀" && expected.description.startsWith("U+2200"))
+        fun locateGrid(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.className?.toString() == "android.widget.GridView" && node.childCount > 0) {
                 val bounds = Rect()
                 node.getBoundsInScreen(bounds)
                 if (bounds.width() > 0 && bounds.height() > 0) return node
             }
             for (i in 0 until node.childCount)
-                node.getChild(i)?.let { locate(it)?.let { return it } }
+                node.getChild(i)?.let { locateGrid(it)?.let { return it } }
             return null
         }
-        var target: AccessibilityNodeInfo? = null
-        await("visible catalog entry ${expected.description}") {
-            target = uiAutomation.windows.filter {
-                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
-            }.mapNotNull { it.root }.firstNotNullOfOrNull(::locate)
-            target != null
+        fun grid(): AccessibilityNodeInfo? = uiAutomation.windows.filter {
+            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+        }.mapNotNull { it.root }.firstNotNullOfOrNull(::locateGrid)
+        await("selected Math catalog loaded") {
+            findCandidate("Math")?.isSelected == true && grid() != null && !pickerHas("Loading…")
         }
-        val node = checkNotNull(target)
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-        report.appendLine("Picker target: text='${node.text}' description='${node.contentDescription}' bounds=$bounds")
-        tap(bounds.exactCenterX(), bounds.exactCenterY())
+        // Math selection resets pagination, but explicitly return to the top if an accessibility
+        // scroll position was retained. Never infer the first item from an arbitrary child index.
+        for (step in 0 until 8) {
+            if (grid()?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) != true) break
+            SystemClock.sleep(200)
+        }
+        val g = grid() ?: error("Visible Unicode grid unavailable")
+        val gridBounds = Rect()
+        g.getBoundsInScreen(gridBounds)
+        val density = targetContext.resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val panelWidth = gridBounds.width() + 2 * dp(com.ratskey.v2.ui.NativeUiTokens.panelPaddingDp)
+        val pickerDensity = if (targetContext.getSharedPreferences("keyboard_preferences", 0)
+                .getString("picker_density", "compact") == "comfortable")
+            com.ratskey.v2.ui.PickerDensity.COMFORTABLE else com.ratskey.v2.ui.PickerDensity.COMPACT
+        val metrics = com.ratskey.v2.ui.NativeUiTokens.pickerGrid(
+            (panelWidth / density + .5f).toInt(),
+            emotes = false,
+            density = pickerDensity,
+            fontScale = targetContext.resources.configuration.fontScale,
+        )
+        val cellWidth = (gridBounds.width() - (metrics.columns - 1) * dp(metrics.gapDp)) /
+            metrics.columns.toFloat()
+        val firstX = gridBounds.left + cellWidth / 2
+        val firstY = gridBounds.top + dp(metrics.cellHeightDp) / 2f
+        check(gridBounds.contains(firstX.toInt(), firstY.toInt()))
+        val children = (0 until g.childCount).mapNotNull { g.getChild(it) }
+        val exact = children.firstOrNull { it.text?.toString() == expected.text ||
+            it.contentDescription?.toString() == expected.description }
+        val exactBounds = Rect()
+        exact?.getBoundsInScreen(exactBounds)
+        // Only use the identity node's bounds if they agree with the first actual tile; otherwise
+        // the visible grid geometry is authoritative for the physical tap.
+        val x = if (exactBounds.contains(firstX.toInt(), firstY.toInt())) exactBounds.exactCenterX() else firstX
+        val y = if (exactBounds.contains(firstX.toInt(), firstY.toInt())) exactBounds.exactCenterY() else firstY
+        report.appendLine("Picker target: ${expected.description}; grid=$gridBounds, columns=${metrics.columns}, " +
+            "tap=($x,$y), identityNode=${exact?.text}/${exact?.contentDescription}/$exactBounds; " +
+            "first visible children=${children.take(4).map { it.text?.toString() to it.contentDescription?.toString() }}")
+        screenshot("exact-unicode-insertion-before")
+        tap(x, y)
         try {
             await("Unicode tile inserts the expected scalar") { text(normal) == expectedHost }
         } catch (failure: Throwable) {
@@ -1460,6 +1497,7 @@ class SwipeInstrumentation : Instrumentation() {
             screenshot("exact-unicode-insertion-failure")
             throw failure
         }
+        screenshot("exact-unicode-insertion-after")
     }
 
     private fun runPickerAudit(normal: EditText) {
