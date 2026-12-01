@@ -41,6 +41,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private val feedbackListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "key_sound" || key == "key_vibration") refreshFeedback()
+            if (TypingPreferences.isPreference(key) && ::session.isInitialized)
+                session.updateTypingPreferences(TypingPreferences.read(prefs))
             if (KeyboardTypography.isPreference(key) && ::keyboard.isInitialized) {
                 keyboard.post {
                     refreshTypography()
@@ -136,9 +138,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             } else if (keyboard.isTrackpadActive) keyboard.resetTouches()
         }
         val nextPolicy = EditorPolicy.from(attribute)
-        session.autoCorrect = prefs.getBoolean("auto_correct", true)
-        session.autoSpace = prefs.getBoolean("auto_space", false)
-        session.autoCap = prefs.getBoolean("auto_cap", true)
+        session.updateTypingPreferences(TypingPreferences.read(prefs))
         val next = selection.current()
         val nextLayout = next.layout
         val resumed =
@@ -496,7 +496,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun autoCapitalize(enabled: Boolean) {
-        shift.autoCapitalize(enabled && editorPolicy.automaticFormatting)
+        shift.autoCapitalize(enabled && !editorPolicy.literal && !editorPolicy.password)
         if (::keyboard.isInitialized) keyboard.refreshShiftIndicator()
     }
 

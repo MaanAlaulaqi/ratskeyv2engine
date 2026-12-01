@@ -19,7 +19,6 @@ class EditorPolicyTest {
             val policy = EditorPolicy.from(type, EditorInfo.IME_ACTION_DONE)
             assertTrue(policy.password)
             assertFalse(policy.editingGestures)
-            assertFalse(policy.automaticFormatting)
             assertFalse(policy.address)
             assertFalse(policy.suggestions)
             assertTrue(policy.literal)
@@ -52,8 +51,6 @@ class EditorPolicyTest {
             assertFalse(policy.password)
             assertTrue(policy.address)
             assertTrue(policy.editingGestures)
-            assertFalse(policy.automaticFormatting)
-            assertFalse(policy.typedCorrection)
             assertEquals(variation == InputType.TYPE_TEXT_VARIATION_URI, policy.webAddress)
             assertTrue(policy.suggestions)
             assertFalse(policy.learning)
@@ -115,7 +112,6 @@ class EditorPolicyTest {
         assertTrue(policy.webAddress)
         assertTrue(policy.editingGestures)
         assertFalse(policy.literal)
-        assertFalse(policy.typedCorrection)
         assertFalse(policy.learning)
     }
 }

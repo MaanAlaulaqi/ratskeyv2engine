@@ -25,6 +25,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var languageLiveOnly = false
     private var toolbarAuditOnly = false
     private var fieldAuditOnly = false
+    private var formattingAuditOnly = false
     private var pickerAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
@@ -34,6 +35,7 @@ class SwipeInstrumentation : Instrumentation() {
         toolbarAuditOnly = arguments?.getString("toolbarAuditOnly") == "true"
         fieldAuditOnly = arguments?.getString("fieldAuditOnly") == "true"
         pickerAuditOnly = arguments?.getString("pickerAuditOnly") == "true"
+        formattingAuditOnly = arguments?.getString("formattingAuditOnly") == "true"
         start()
     }
 
@@ -58,7 +60,7 @@ class SwipeInstrumentation : Instrumentation() {
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
-            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly || pickerAuditOnly) {
+            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly || pickerAuditOnly || formattingAuditOnly) {
                 val activity =
                     startActivitySync(
                         Intent(targetContext, SetupActivity::class.java)
@@ -67,7 +69,9 @@ class SwipeInstrumentation : Instrumentation() {
                         as SetupActivity
                 val normal = activity.findViewById<EditText>(android.R.id.input)
                 focus(activity, normal)
-                if (pickerAuditOnly) {
+                if (formattingAuditOnly) {
+                    runFormattingAudit(activity, normal)
+                } else if (pickerAuditOnly) {
                     runPickerAudit(normal)
                 } else if (fieldAuditOnly) {
                     runFieldAudit(activity, normal)
@@ -1242,6 +1246,176 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS entry beyond original page inserts into host editor")
         } finally {
             preferences.edit().putStringSet("custom", old).commit()
+        }
+    }
+
+    private fun runFormattingAudit(activity: SetupActivity, normal: EditText) {
+        val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
+        val keys = com.ratskey.v2.ime.FormattingContext.entries.flatMap { context ->
+            com.ratskey.v2.ime.FormattingOption.entries.map { option -> option.key(context) }
+        }
+        val original = keys.associateWith { key -> if (prefs.contains(key)) prefs.getBoolean(key, false) else null }
+        val originalType = normal.inputType
+        val input = android.text.InputType.TYPE_CLASS_TEXT
+        val uri = android.text.InputType.TYPE_TEXT_VARIATION_URI
+        val email = android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        val password = android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val layouts = LayoutRepository(targetContext)
+        val lang = layouts.language("en")
+        fun setField(variation: Int, value: String = "") {
+            runOnMainSync {
+                normal.setText(value)
+                normal.setSelection(value.length)
+                normal.setRawInputType(input or variation)
+                activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            }
+            focus(activity, normal)
+        }
+        fun point(code: Int): Pair<Float, Float> {
+            val board = waitForKeyboard()
+            val key = layouts.build(lang.layout, board.width(), board.height() / 4)
+                .keys.first { it.spec.code == code }.geometry
+            return (board.left + key.x + key.width / 2f) to (board.top + key.y + key.height / 2f)
+        }
+        fun press(code: Int) {
+            val p = point(code)
+            tap(p.first, p.second)
+        }
+        fun swipeCat() {
+            val c = point('c'.code)
+            val a = point('a'.code)
+            val t = point('t'.code)
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to c))
+            SystemClock.sleep(35)
+            inject(time, time + 35, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to c, 1 to a))
+            SystemClock.sleep(20)
+            inject(time, time + 55, MotionEvent.ACTION_MOVE, listOf(0 to midpoint(c, t), 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 80, MotionEvent.ACTION_MOVE, listOf(0 to t, 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 105, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to t, 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 130, MotionEvent.ACTION_UP, listOf(0 to t))
+        }
+        fun allNodes(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+            yield(node)
+            for (i in 0 until node.childCount) node.getChild(i)?.let { yieldAll(allNodes(it)) }
+        }
+        fun nodes() = uiAutomation.windows.asSequence().mapNotNull { it.root }.flatMap { allNodes(it) }
+        fun click(label: String) {
+            await("settings action $label") {
+                nodes().firstOrNull { it.isClickable && it.text?.toString()?.equals(label, true) == true }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+        }
+        fun openWebSettings() {
+            runOnMainSync {
+                activity.getSystemService(InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
+                fun find(view: android.view.View): android.widget.Button? {
+                    if (view is android.widget.Button && view.text.startsWith("Web address fields")) return view
+                    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                        find(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                check(find(activity.window.decorView)?.performClick() == true)
+            }
+            await("web settings shown") {
+                nodes().any { it.text?.toString() == "Web address fields" }
+            }
+        }
+        fun toggle(label: String, expected: Boolean) {
+            await("toggle $label") {
+                nodes().firstOrNull { it.isCheckable && it.text?.toString() == label && it.isChecked != expected }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            await("toggle $label value") {
+                nodes().any { it.isCheckable && it.text?.toString() == label && it.isChecked == expected }
+            }
+        }
+        fun twoSwipes(expected: String) {
+            await("dictionary ready") { findCandidate("Copy") != null }
+            swipeCat()
+            await("first swipe") { text(normal) == "cat" }
+            swipeCat()
+            await("two swipes '$expected'") { text(normal) == expected }
+        }
+        try {
+            val reset = prefs.edit()
+            keys.forEach { reset.remove(it) }
+            reset.putBoolean("auto_cap", false).commit()
+            setField(uri)
+            twoSwipes("catcat")
+            openWebSettings()
+            toggle("Space after swiped words", true)
+            screenshot("web-formatting")
+            click("Apply")
+            check(prefs.getBoolean("web_swipe_space", false))
+            check(!prefs.getBoolean("email_swipe_space", false))
+            setField(uri)
+            twoSwipes("cat cat")
+            val period = point(46)
+            val now = SystemClock.uptimeMillis()
+            inject(now, now, MotionEvent.ACTION_DOWN, listOf(0 to period))
+            SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 200L)
+            inject(now, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to period))
+            click(".net")
+            await("domain attaches despite swipe spacing") { text(normal) == "cat cat.net" }
+            report.appendLine("PASS website swipe-spacing switch persists and domain suffix never adds a gap")
+
+            setField(email)
+            twoSwipes("catcat")
+            setField(0)
+            twoSwipes("cat cat")
+            report.appendLine("PASS web, email and normal formatting preferences are independent")
+
+            setField(uri)
+            for (c in "a.b") press(c.code)
+            await("punctuation spacing independently off") { text(normal) == "a.b" }
+            // Changing preferences while this editor is active must be reflected immediately.
+            prefs.edit().putBoolean("web_auto_space", true).commit()
+            setField(uri)
+            for (c in "a.b") press(c.code)
+            await("punctuation spacing independently on") { text(normal) == "a. b" }
+            prefs.edit().putBoolean("web_auto_space", false).putBoolean("web_double_space_period", true).commit()
+            setField(uri)
+            for (c in "a  ") press(c.code)
+            await("double-space period enabled") { text(normal) == "a. " }
+            report.appendLine("PASS punctuation spacing and double-space period remain independently configurable")
+
+            prefs.edit().putBoolean("web_auto_cap", true).putBoolean("web_auto_correct", true).commit()
+            setField(uri)
+            press('a'.code)
+            await("web automatic capitalization enabled") { text(normal).equals("A") }
+            prefs.edit().putBoolean("web_auto_cap", false).commit()
+            setField(uri)
+            for (c in "teh ") press(c.code)
+            await("web typed correction candidates enabled") { findCandidate("teg") != null }
+            report.appendLine("PASS optional address capitalization and typed correction")
+
+            prefs.edit().putBoolean("auto_cap", true).putBoolean("auto_space", true)
+                .putBoolean("auto_correct", true).putBoolean("double_space_period", true).commit()
+            setField(password)
+            for (c in "a  b.c") press(c.code)
+            await("password ignores all formatting toggles") { text(normal) == "a  b.c" }
+            report.appendLine("PASS genuine password ignores every formatting override")
+
+            prefs.edit().putBoolean("auto_cap", false).putBoolean("auto_space", false)
+                .putBoolean("swipe_space", false).commit()
+            setField(0)
+            twoSwipes("catcat")
+            report.appendLine("PASS normal text swipe-spacing toggle can be disabled")
+        } finally {
+            val restore = prefs.edit()
+            original.forEach { (key, value) -> if (value == null) restore.remove(key) else restore.putBoolean(key, value) }
+            restore.commit()
+            runOnMainSync {
+                normal.setText("")
+                normal.setRawInputType(originalType)
+                activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            }
         }
     }
 

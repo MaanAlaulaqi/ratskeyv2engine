@@ -13,11 +13,6 @@ data class EditorPolicy(
     val suggestions: Boolean = !literal,
     val webAddress: Boolean = false,
 ) {
-    // Address fields still recognize gestures; don't alter typed URLs or emails.
-    val automaticFormatting: Boolean
-        get() = !literal && !address
-    val typedCorrection: Boolean
-        get() = suggestions && !address
     val editingGestures: Boolean
         get() = !password
 

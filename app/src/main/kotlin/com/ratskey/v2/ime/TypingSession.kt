@@ -48,7 +48,8 @@ class TypingSession(
     private var identity: EditorIdentity? = null
     private val traces = mutableListOf<GestureTrace>()
     private var swipeComplete = false
-    private var pendingSpace = false
+    private enum class PendingSpace { SWIPE, PUNCTUATION }
+    private var pendingSpace: PendingSpace? = null
     private var currentCandidates = emptyList<WordCandidate>()
 
     private data class CompletedCorrection(val text: String, val delimiter: String)
@@ -59,20 +60,34 @@ class TypingSession(
     private var geometry: KeyboardGeometry? = null
     private var policy = EditorPolicy(true, false, false, false, false)
     private var editorOptions = 0
-    var autoCorrect = true
-    var autoSpace = false
-    var autoCap = true
+    private var typingPreferences = TypingPreferences()
+    private var formatting = typingPreferences.effective(policy)
+
+    fun updateTypingPreferences(value: TypingPreferences) {
+        typingPreferences = value
+        refreshFormatting()
+    }
+
+    private fun refreshFormatting() {
+        formatting = typingPreferences.effective(policy)
+        when (pendingSpace) {
+            PendingSpace.SWIPE -> if (!formatting.spaceAfterSwipe) pendingSpace = null
+            PendingSpace.PUNCTUATION -> if (!formatting.spaceAfterPunctuation) pendingSpace = null
+            null -> Unit
+        }
+    }
 
     fun begin(info: EditorInfo, language: Language) {
         trackpad.end()
         clearLocal()
         selection.reset(info.initialSelStart, info.initialSelEnd)
         policy = EditorPolicy.from(info)
+        refreshFormatting()
         identity = EditorIdentity(info.packageName, info.fieldId, info.inputType)
         this.language = language
         editorOptions = info.imeOptions
         observer.autoCapitalize(
-            policy.automaticFormatting && autoCap && language.capitalization && info.initialSelStart == 0
+            formatting.capitalize && language.capitalization && info.initialSelStart == 0
         )
     }
 
@@ -98,6 +113,7 @@ class TypingSession(
             compositionNeedsRestore = true
         }
         policy = next
+        refreshFormatting()
         editorOptions = info.imeOptions
         return true
     }
@@ -137,7 +153,7 @@ class TypingSession(
         run {
             finishWord()
             language = value
-            pendingSpace = false
+            pendingSpace = null
             observer.autoCapitalize(false)
         }
     }
@@ -149,7 +165,7 @@ class TypingSession(
         reportedComposition = false
         traces.clear()
         swipeComplete = false
-        pendingSpace = false
+        pendingSpace = null
         clearCandidates()
     }
 
@@ -180,7 +196,7 @@ class TypingSession(
                         composing = choices.first().word
                         composeText(composing)
                         swipeComplete = true
-                        pendingSpace = !policy.address
+                        pendingSpace = if (formatting.spaceAfterSwipe) PendingSpace.SWIPE else null
                         traces.clear()
                         currentCandidates = choices
                         observer.candidates(choices, null)
@@ -235,7 +251,7 @@ class TypingSession(
                 } else {
                     finishWord()
                     commitText(value)
-                    pendingSpace = false
+                    pendingSpace = null
                 }
             }
         }
@@ -299,7 +315,8 @@ class TypingSession(
             val geo = geometry
             val input = traces.toList()
             if (
-                policy.typedCorrection &&
+                policy.suggestions &&
+                    (!policy.address || formatting.correctTypedWords) &&
                     !swipeComplete &&
                     geo != null &&
                     input.isNotEmpty() &&
@@ -308,7 +325,7 @@ class TypingSession(
                 recognize({ it.correct(input, geo, typed) }) { result ->
                     val choices = result?.candidates.orEmpty()
                     if (
-                        autoCorrect &&
+                        formatting.correctTypedWords &&
                             !explicitAlternate &&
                             // French source lexicon tokenizes elisions separately; never
                             // replace a manually entered contraction with an unrelated word.
@@ -343,9 +360,9 @@ class TypingSession(
 
     private fun prepareNextWord() {
         if (swipeComplete) finishWord(keepSpace = true)
-        if (pendingSpace) {
+        if (pendingSpace != null) {
             commitText(" ")
-            pendingSpace = false
+            pendingSpace = null
         }
     }
 
@@ -358,32 +375,30 @@ class TypingSession(
         reportedComposition = false
         traces.clear()
         swipeComplete = false
-        if (!keepSpace) pendingSpace = false
+        if (!keepSpace) pendingSpace = null
         clearCandidates()
     }
 
     private fun commitDelimiter(value: String) {
-        if (!policy.automaticFormatting) {
-            commitText(value)
-            return
-        }
         val editor = connection() ?: return
-        val previous = editor.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        val previous = if (formatting.doubleSpacePeriod && value == " ")
+            editor.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        else ""
         if (
-            value == " " &&
+            formatting.doubleSpacePeriod && value == " " &&
                 previous.length == 2 &&
                 previous.last() == ' ' &&
                 previous.first().isLetterOrDigit()
         ) {
             deleteBefore(1)
             commitText(". ")
-            observer.autoCapitalize(autoCap && language?.capitalization == true)
+            observer.autoCapitalize(formatting.capitalize && language?.capitalization == true)
         } else {
             commitText(value)
             val sentence = value in listOf(".", "!", "?", "؟")
-            if (autoSpace && (sentence || value in listOf(",", ":", ";", "،", "؛")))
-                pendingSpace = true
-            if (sentence && autoCap && language?.capitalization == true)
+            if (formatting.spaceAfterPunctuation && (sentence || value in listOf(",", ":", ";", "،", "؛")))
+                pendingSpace = PendingSpace.PUNCTUATION
+            if (sentence && formatting.capitalize && language?.capitalization == true)
                 observer.autoCapitalize(true)
         }
     }
@@ -461,7 +476,7 @@ class TypingSession(
     private fun delete() {
         reconcileComposition(replaceCompleted = true)
         val editor = connection() ?: return
-        pendingSpace = false
+        pendingSpace = null
         if (!policy.literal && composing.isNotEmpty()) {
             val end = composing.offsetByCodePoints(composing.length, -1)
             val removedLetter = Character.isLetter(composing.codePointAt(end))
