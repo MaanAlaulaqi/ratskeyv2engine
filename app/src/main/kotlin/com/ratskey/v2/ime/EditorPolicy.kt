@@ -13,6 +13,9 @@ data class EditorPolicy(
     val suggestions: Boolean = !literal,
     val webAddress: Boolean = false,
 ) {
+    val editingGestures: Boolean
+        get() = !password
+
     companion object {
         fun from(info: EditorInfo): EditorPolicy = from(info.inputType, info.imeOptions)
 
@@ -38,17 +41,22 @@ data class EditorPolicy(
                             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
                             InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
                         )
-            val literal = password || address || type != InputType.TYPE_CLASS_TEXT
+            val numeric = type == InputType.TYPE_CLASS_NUMBER || type == InputType.TYPE_CLASS_DATETIME
+            val phone = type == InputType.TYPE_CLASS_PHONE
+            // Only the password and genuinely specialized numeric/phone layouts use raw commits.
+            // Unknown editor classes still get the available alphabetic gesture path.
+            val literal = password || numeric || phone
             val suggestions =
                 !literal && inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0
             val learning =
-                suggestions && imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
+                suggestions && !address && type == InputType.TYPE_CLASS_TEXT &&
+                    imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
             return EditorPolicy(
                 literal,
                 password,
                 learning,
-                type == InputType.TYPE_CLASS_NUMBER || type == InputType.TYPE_CLASS_DATETIME,
-                type == InputType.TYPE_CLASS_PHONE,
+                numeric,
+                phone,
                 address,
                 suggestions,
                 address && variation == InputType.TYPE_TEXT_VARIATION_URI,

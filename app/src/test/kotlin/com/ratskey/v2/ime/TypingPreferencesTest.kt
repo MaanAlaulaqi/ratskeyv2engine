@@ -1,0 +1,62 @@
+package com.ratskey.v2.ime
+
+import android.text.InputType
+import org.junit.Assert.*
+import org.junit.Test
+
+class TypingPreferencesTest {
+    private fun text(variation: Int = 0) =
+        EditorPolicy.from(InputType.TYPE_CLASS_TEXT or variation, 0)
+
+    @Test fun defaultProfilesPreserveCurrentBehavior() {
+        val preferences = TypingPreferences()
+        assertEquals(FormattingOptions(), preferences.effective(text()))
+        assertEquals(FormattingOptions.DISABLED,
+            preferences.effective(text(InputType.TYPE_TEXT_VARIATION_URI)))
+        assertEquals(FormattingOptions.DISABLED,
+            preferences.effective(text(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)))
+    }
+
+    @Test fun websiteAndEmailSettingsAreIndependent() {
+        val preferences = TypingPreferences(
+            web = FormattingOptions.DISABLED.copy(spaceAfterSwipe = true),
+            email = FormattingOptions.DISABLED.copy(spaceAfterPunctuation = true),
+        )
+        val web = preferences.effective(text(InputType.TYPE_TEXT_VARIATION_URI))
+        val email = preferences.effective(text(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS))
+        assertTrue(web.spaceAfterSwipe)
+        assertFalse(web.spaceAfterPunctuation)
+        assertFalse(email.spaceAfterSwipe)
+        assertTrue(email.spaceAfterPunctuation)
+        assertTrue(preferences.effective(text()).correctTypedWords)
+    }
+
+    @Test fun passwordsAndNumericFieldsIgnoreAllFormattingOverrides() {
+        val enabled = FormattingOptions(true, true, true, true, true)
+        val preferences = TypingPreferences(enabled, enabled, enabled)
+        for (type in listOf(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE)) {
+            assertEquals(FormattingOptions.DISABLED, preferences.effective(EditorPolicy.from(type, 0)))
+        }
+    }
+
+    @Test fun noSuggestionsStillProtectsTypedCorrectionButNotSpacing() {
+        val preferences = TypingPreferences(web = FormattingOptions())
+        val policy = text(InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        assertFalse(preferences.effective(policy).correctTypedWords)
+        assertTrue(preferences.effective(policy).spaceAfterSwipe)
+    }
+
+    @Test fun legacyKeysAndIndependentAddressKeysAreStable() {
+        assertEquals("auto_correct", FormattingOption.CORRECTION.key(FormattingContext.NORMAL))
+        assertEquals("auto_space", FormattingOption.PUNCTUATION_SPACE.key(FormattingContext.NORMAL))
+        assertNotEquals(FormattingOption.SWIPE_SPACE.key(FormattingContext.WEB),
+            FormattingOption.SWIPE_SPACE.key(FormattingContext.EMAIL))
+        assertTrue(FormattingOption.SWIPE_SPACE.default(FormattingContext.NORMAL))
+        assertFalse(FormattingOption.SWIPE_SPACE.default(FormattingContext.WEB))
+    }
+}

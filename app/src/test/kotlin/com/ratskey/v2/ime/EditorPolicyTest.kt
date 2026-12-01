@@ -18,6 +18,7 @@ class EditorPolicyTest {
         for (type in types) {
             val policy = EditorPolicy.from(type, EditorInfo.IME_ACTION_DONE)
             assertTrue(policy.password)
+            assertFalse(policy.editingGestures)
             assertFalse(policy.address)
             assertFalse(policy.suggestions)
             assertTrue(policy.literal)
@@ -38,7 +39,7 @@ class EditorPolicyTest {
     }
 
     @Test
-    fun uriAndEmailAreLiteralButNotPasswords() {
+    fun uriAndEmailRetainSwipeAndGesturesWithoutAddressFormatting() {
         for (variation in
             listOf(
                 InputType.TYPE_TEXT_VARIATION_URI,
@@ -46,14 +47,16 @@ class EditorPolicyTest {
                 InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
             )) {
             val policy = EditorPolicy.from(InputType.TYPE_CLASS_TEXT or variation, 0)
-            assertTrue(policy.literal)
+            assertFalse(policy.literal)
             assertFalse(policy.password)
             assertTrue(policy.address)
+            assertTrue(policy.editingGestures)
             assertEquals(variation == InputType.TYPE_TEXT_VARIATION_URI, policy.webAddress)
-            assertFalse(policy.suggestions)
+            assertTrue(policy.suggestions)
             assertFalse(policy.learning)
         }
     }
+
     @Test
     fun noSuggestionsFlagDoesNotDisableNormalTypingAndSwipeRecognition() {
         val policy = EditorPolicy.from(
@@ -79,5 +82,36 @@ class EditorPolicyTest {
             assertFalse(policy.address)
             assertTrue(policy.suggestions)
         }
+    }
+    @Test
+    fun rawAndUnknownEditorsAreNotPasswords() {
+        for (type in listOf(InputType.TYPE_NULL, 0x0000000f)) {
+            val policy = EditorPolicy.from(type, 0)
+            assertFalse(policy.password)
+            assertFalse(policy.literal)
+        }
+    }
+
+    @Test
+    fun specializedNumericAndPhoneLayoutsRemainNonPassword() {
+        for (type in listOf(InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_NUMBER,
+            InputType.TYPE_CLASS_DATETIME)) {
+            val policy = EditorPolicy.from(type, 0)
+            assertFalse(policy.password)
+            assertTrue(policy.editingGestures)
+            assertTrue(policy.literal)
+            assertFalse(policy.suggestions)
+        }
+    }
+    @Test
+    fun urlWithNoSuggestionsStillSupportsSwipeAndDomainGestures() {
+        val policy = EditorPolicy.from(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0
+        )
+        assertTrue(policy.webAddress)
+        assertTrue(policy.editingGestures)
+        assertFalse(policy.literal)
+        assertFalse(policy.learning)
     }
 }

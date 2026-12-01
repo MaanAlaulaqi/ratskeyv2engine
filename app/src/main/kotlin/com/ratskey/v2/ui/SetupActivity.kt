@@ -10,6 +10,8 @@ import android.text.InputType
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.ime.FormattingContext
+import com.ratskey.v2.ime.FormattingOption
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
@@ -92,28 +94,18 @@ class SetupActivity : Activity() {
         input.addView(languageButton)
         input.addView(layoutButton)
         val typing = section("Typing")
+        FormattingOption.entries.forEach { option ->
+            typing.addView(preferenceSwitch(
+                option.key(FormattingContext.NORMAL),
+                option.label,
+                option.default(FormattingContext.NORMAL),
+            ))
+        }
+        typing.addView(button("Web address fields  ›") { showAddressFormatting(FormattingContext.WEB) })
+        typing.addView(button("Email address fields  ›") { showAddressFormatting(FormattingContext.EMAIL) })
         val feedback = section("Feedback")
-        listOf(
-                Triple("auto_correct", "Correct typed words", true),
-                Triple("auto_cap", "Automatic capitalization", true),
-                Triple("auto_space", "Space after punctuation", false),
-                Triple("key_sound", "Sound on keypress", false),
-                Triple("key_vibration", "Vibrate on keypress and gestures", false),
-            )
-            .forEach { (key, label, default) ->
-                (if (key.startsWith("key_")) feedback else typing).addView(
-                    Switch(this).apply {
-                        text = label
-                        isChecked = prefs.getBoolean(key, default)
-                        setTextColor(Color.WHITE)
-                        minHeight = dp(52)
-                        setPadding(dp(8), 0, dp(8), 0)
-                        setOnCheckedChangeListener { _, value ->
-                            prefs.edit().putBoolean(key, value).apply()
-                        }
-                    }
-                )
-            }
+        feedback.addView(preferenceSwitch("key_sound", "Sound on keypress", false))
+        feedback.addView(preferenceSwitch("key_vibration", "Vibrate on keypress and gestures", false))
         val appearance = section("Appearance")
         themeButton =
             button("Theme profiles · ${themes.active().name}  ›") {
@@ -233,6 +225,59 @@ class SetupActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
             setOnClickListener { action() }
         }
+
+    private fun preferenceSwitch(key: String, label: String, default: Boolean) =
+        Switch(this).apply {
+            text = label
+            isChecked = prefs.getBoolean(key, default)
+            setTextColor(Color.WHITE)
+            minHeight = dp(52)
+            setPadding(dp(8), 0, dp(8), 0)
+            setOnCheckedChangeListener { _, value -> prefs.edit().putBoolean(key, value).apply() }
+        }
+
+    private fun showAddressFormatting(context: FormattingContext) {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        body.addView(TextView(this).apply {
+            text = if (context == FormattingContext.WEB)
+                "Turn on spacing for browser searches while keeping URL punctuation literal, if you prefer."
+            else "Choose which automatic formatting features to allow when typing email addresses."
+            textSize = 15f
+            setPadding(0, 0, 0, dp(10))
+        })
+        val switches = FormattingOption.entries.associateWith { option ->
+            Switch(this).apply {
+                text = option.label
+                isChecked = prefs.getBoolean(option.key(context), option.default(context))
+                minHeight = dp(52)
+            }.also { body.addView(it) }
+        }
+        body.addView(TextView(this).apply {
+            text = "Password fields always stay literal. Website domain shortcuts never add an automatic space."
+            textSize = 13f
+            setPadding(0, dp(12), 0, 0)
+        })
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(context.title)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Reset defaults", null)
+            .setPositiveButton("Apply") { _, _ ->
+                val editor = prefs.edit()
+                switches.forEach { (option, toggle) -> editor.putBoolean(option.key(context), toggle.isChecked) }
+                editor.apply()
+            }
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                switches.forEach { (option, toggle) -> toggle.isChecked = option.default(context) }
+            }
+        }
+        dialog.show()
+    }
 
     private fun chooseLanguage() {
         val options = layouts.languages
