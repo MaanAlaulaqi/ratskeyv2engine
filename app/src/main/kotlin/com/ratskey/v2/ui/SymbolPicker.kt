@@ -39,6 +39,7 @@ class SymbolPicker(
     private val dismiss: () -> Unit,
     private val startSearch: (String) -> Unit,
     private val onSectionChanged: (String) -> Unit = {},
+    private val searchQuery: String? = null,
 ) : LinearLayout(context), AutoCloseable {
     private class TabState(val mode: String) {
         var filter = if (mode == "unicode") "block:Mathematical Operators" else "all"
@@ -61,7 +62,7 @@ class SymbolPicker(
     private val tokens = NativeUiTokens.from(theme)
 
     private val tabs = listOf("emoji" to "Emoji", "unicode" to "Unicode", "emotes" to "Emotes")
-    private val states = tabs.associate { (value, _) -> value to TabState(value) }
+    private val states = tabs.associate { (value, _) -> value to TabState(value).apply { if (searchQuery != null) filter = "all" } }
     var currentMode: String = initialMode.takeIf { it in states } ?: "emoji"
         private set
     private val state get() = states.getValue(currentMode)
@@ -156,19 +157,28 @@ class SymbolPicker(
 
         val header = row()
         val tabRow = row()
-        tabs.forEach { (mode, label) ->
+        (if (searchQuery == null) tabs else tabs.sortedBy { if (it.first == initialMode) 0 else 1 }).forEach { (mode, label) ->
             val tab = button(label) { switchMode(mode) }
             tabButtons[mode] = tab
             tabRow.addView(tab, LayoutParams(-2, -1))
         }
         val tabScroll = horizontal(tabRow)
         header.addView(tabScroll, LayoutParams(0, -1, 1f))
-        header.addView(button("Search") { if (!closed) startSearch(currentMode) }, LayoutParams(dp(64), -1))
+        if (searchQuery == null) header.addView(button("⌕", "Search") {
+            if (!closed) startSearch(currentMode)
+        }, LayoutParams(dp(48), -1))
         header.addView(button("×", "Close symbol picker") { dismiss() }, LayoutParams(dp(48), -1))
         addView(header, LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
         updateTabs()
 
-        addView(horizontal(filters), LayoutParams(-1, dp(48)))
+        val filterBar = horizontal(filters)
+        addView(filterBar, LayoutParams(-1, dp(48)))
+        if (searchQuery != null) {
+            filterBar.visibility = View.GONE
+            addView(button(searchQuery, "Edit search query: $searchQuery") {
+                if (!closed) startSearch(currentMode)
+            }, LayoutParams(-1, dp(48)))
+        }
         grid.adapter = adapter
         grid.setOnScrollListener(object : AbsListView.OnScrollListener {
             override fun onScrollStateChanged(view: AbsListView, scrollState: Int) = Unit
@@ -317,6 +327,7 @@ class SymbolPicker(
     private fun rebuildFilters(restoreTabScroll: Boolean = false) {
         val generation = ++filterGeneration
         filters.removeAllViews()
+        if (searchQuery != null) return
         when (currentMode) {
             "emoji" -> {
                 filterButton("All", "all")
@@ -414,10 +425,10 @@ class SymbolPicker(
                     "recent" -> recents.recent(tab.mode).drop(request.offset).take(request.count)
                     "frequent" -> recents.frequent(tab.mode).drop(request.offset).take(request.count)
                     else -> when (tab.mode) {
-                        "emoji" -> catalog.emojiPage("", filter.substringAfter("group:", "").toIntOrNull(),
+                        "emoji" -> catalog.emojiPage(searchQuery.orEmpty(), filter.substringAfter("group:", "").toIntOrNull(),
                             request.offset, request.count)
-                        "unicode" -> catalog.unicodePage("", filter, request.offset, request.count)
-                        else -> emotes.page("", request.offset, request.count)
+                        "unicode" -> catalog.unicodePage(searchQuery.orEmpty(), filter, request.offset, request.count)
+                        else -> emotes.page(searchQuery.orEmpty(), request.offset, request.count)
                     }
                 }
             }

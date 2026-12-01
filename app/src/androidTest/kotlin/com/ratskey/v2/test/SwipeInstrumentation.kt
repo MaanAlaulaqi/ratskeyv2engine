@@ -1259,7 +1259,7 @@ class SwipeInstrumentation : Instrumentation() {
                 lastDown = SystemClock.uptimeMillis()
                 press(board, it.code)
             }
-            await("query '$query' in contextual toolbar") { has("Search: ${query}│") }
+            await("query '$query' in contextual toolbar") { has("${query}│") }
             return lastDown
         }
         fun swipeCat(board: Rect) {
@@ -1298,7 +1298,7 @@ class SwipeInstrumentation : Instrumentation() {
         click("Search")
         val searchBoard = waitForKeyboard()
         check(before == searchBoard) { "Search keyboard geometry changed: $before -> $searchBoard" }
-        await("empty local search") { has("Search: │") }
+        await("empty local search") { has("│") }
         val firstKeyDown = enterQuery(searchBoard, "cat")
         check(text(normal).isEmpty()) { "Query leaked into normal editor" }
         await("emoji-priority grouped results") { firstGroup() == "Emoji" }
@@ -1310,10 +1310,10 @@ class SwipeInstrumentation : Instrumentation() {
         inject(trackDown, trackDown, MotionEvent.ACTION_DOWN, listOf(9 to space))
         SystemClock.sleep(900)
         inject(trackDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(9 to left))
-        await("query trackpad moves cursor to start") { has("Search: │cat") }
+        await("query trackpad moves cursor to start") { has("│cat") }
         check(text(normal).isEmpty())
         inject(trackDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(9 to space))
-        await("query trackpad moves cursor back to end") { has("Search: cat│") }
+        await("query trackpad moves cursor back to end") { has("cat│") }
         inject(trackDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(9 to space))
         SystemClock.sleep(150)
         check(text(normal).isEmpty())
@@ -1324,23 +1324,55 @@ class SwipeInstrumentation : Instrumentation() {
         click(emoji, scroll = true)
         await("first selected emoji inserts once") { text(normal) == emoji }
         check(waitForKeyboard() == before)
-        check(has("Search: cat│")) { "Selection unexpectedly discarded the query" }
+        check(has("cat│")) { "Selection unexpectedly discarded the query" }
         click(emoji, scroll = true)
         await("second selected emoji inserts once") { text(normal) == emoji + emoji }
         check(waitForKeyboard() == before)
         report.appendLine("PASS same keyboard geometry, isolated typed query, priority-group search and repeated emoji insertion without closing")
         screenshot("core-search-results")
 
-        click("Clear", scroll = true, forward = false)
-        await("cleared query with no results") { has("Search: │") && firstGroup() == null }
+        check(findCandidate("Clear") == null && findCandidate("Cancel") == null && findCandidate("Search") == null)
+        press(searchBoard, 10)
+        await("Enter expands filtered results") { findCandidate("Edit search query: cat") != null }
+        fun gridEntry(label: String): AccessibilityNodeInfo? {
+            val grids = nodes().filter { it.className?.toString() == "android.widget.GridView" && it.isVisibleToUser }
+            fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                if (node.isVisibleToUser && node.text?.toString() == label) return node
+                for (i in 0 until node.childCount)
+                    node.getChild(i)?.let { find(it)?.let { entry -> return entry } }
+                return null
+            }
+            return grids.firstNotNullOfOrNull { find(it) }
+        }
+        // The reference emulator's GridView accessibility tree may omit its first
+        // visible tile; verify another exact catalog result from the same filtered page.
+        val gridGlyph = com.ratskey.v2.data.SymbolCatalog(targetContext).use {
+            it.emojiPage("cat", null, 0, 48)[1].text
+        }
+        await("filtered emoji grid has matching entry") { gridEntry(gridGlyph) != null }
+        SystemClock.sleep(250)
+        screenshot("clean-search-expanded")
         check(text(normal) == emoji + emoji)
+        val entryBounds = Rect()
+        checkNotNull(gridEntry(gridGlyph)).getBoundsInScreen(entryBounds)
+        tap(entryBounds.centerX().toFloat(), entryBounds.centerY().toFloat())
+        val hostAfterGrid = emoji + emoji + gridGlyph
+        await("expanded result inserts exactly once and stays open") {
+            text(normal) == hostAfterGrid && findCandidate("Edit search query: cat") != null
+        }
+        click("Edit search query: cat")
+        check(waitForKeyboard() == before)
+        await("query restored when editing filtered results") { has("cat│") }
+        repeat(3) { press(searchBoard, -5) }
+        await("Backspace clears query with no results") { has("│") && firstGroup() == null }
+        check(text(normal) == hostAfterGrid)
         swipeCat(searchBoard)
-        await("two-finger swipe writes query only") { has("Search: cat│") && findCandidate("cat") != null }
-        check(text(normal) == emoji + emoji)
+        await("two-finger swipe writes query only") { has("cat│") && findCandidate("cat") != null }
+        check(text(normal) == hostAfterGrid)
         click("cat", scroll = true)
-        check(text(normal) == emoji + emoji)
+        check(text(normal) == hostAfterGrid)
         report.appendLine("PASS actual two-finger swipe produces a local query and query-only recognition candidate")
-        click("‹ Browse", scroll = true, forward = false)
+        click("Back to symbols", scroll = true, forward = false)
         await("back returns to browser") { findCandidate("Search") != null }
         click("Unicode")
         click("Search")
@@ -1349,16 +1381,16 @@ class SwipeInstrumentation : Instrumentation() {
         val unicodeKeyDown = enterQuery(secondBoard, "plus")
         await("Unicode-priority grouped results") { firstGroup() == "Unicode" }
         report.appendLine("MEASURE emulator final query key down→visible Unicode group: ${SystemClock.uptimeMillis() - unicodeKeyDown} ms (includes tap and accessibility polling)")
-        check(text(normal) == emoji + emoji)
+        check(text(normal) == hostAfterGrid)
         screenshot("core-unicode-search")
-        click("‹ Browse", scroll = true, forward = false)
+        click("Back to symbols", scroll = true, forward = false)
         await("search Back returns to Unicode browser") { findCandidate("Search") != null }
         click("×")
         check(waitForKeyboard() == before)
-        check(text(normal) == emoji + emoji)
+        check(text(normal) == hostAfterGrid)
         press(before, 'b'.code)
-        await("normal typing restored") { text(normal) == emoji + emoji + "b" }
-        report.appendLine("PASS clear/back and Unicode-first grouped search preserve the host; normal typing resumes")
+        await("normal typing restored") { text(normal) == hostAfterGrid + "b" }
+        report.appendLine("PASS Enter-expanded filtered picker, restored query, Backspace clearing and Unicode-first search preserve host and geometry")
 
         // Begin another query, then replace the editor with the actual password field.
         // Pending or completed results must not survive the editor/session change.
@@ -1366,19 +1398,21 @@ class SwipeInstrumentation : Instrumentation() {
         click("Search")
         val thirdBoard = waitForKeyboard()
         enterQuery(thirdBoard, "cat")
+        press(thirdBoard, 10)
+        await("third query expanded before editor switch") { findCandidate("Edit search query: cat") != null }
         focus(activity, password)
         val passwordBoard = waitForKeyboard()
         await("password removes search state and emoji affordance") {
-            nodes().none { it.text?.toString()?.startsWith("Search:") == true } &&
+            nodes().none { it.contentDescription?.toString()?.startsWith("Symbol search query:") == true } &&
                 findCandidate("☺ Emoji") == null && findCandidate("Copy") == null
         }
         press(passwordBoard, 'a'.code)
         await("password receives only literal key") { text(password) == "a" }
-        check(text(normal) == emoji + emoji + "b")
+        check(text(normal) == hostAfterGrid + "b")
         focus(activity, normal)
         check(waitForKeyboard() == before)
-        check(nodes().none { it.text?.toString()?.startsWith("Search:") == true })
-        report.appendLine("PASS editor change clears pending query and results; password stays literal and search-free")
+        check(nodes().none { it.contentDescription?.toString()?.startsWith("Symbol search query:") == true })
+        report.appendLine("PASS editor change clears expanded query and results; password stays literal and search-free")
     }
 
     private fun runPolishAudit(activity: SetupActivity, normal: EditText) {
@@ -2446,7 +2480,7 @@ class SwipeInstrumentation : Instrumentation() {
             val root = window.root ?: continue
             root
                 .findAccessibilityNodeInfosByText(word)
-                .firstOrNull { it.text?.toString() == word && it.isClickable }
+                .firstOrNull { (it.text?.toString() == word || it.contentDescription?.toString() == word) && it.isClickable }
                 ?.let {
                     return it
                 }

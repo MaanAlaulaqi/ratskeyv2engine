@@ -16,6 +16,7 @@ internal sealed interface UiMode {
     data class Browsing(val section: SymbolSection) : UiMode
     /** Priority is fixed when search is opened, independent of the result group being viewed. */
     data class Searching(val priority: SymbolSection) : UiMode
+    data class Filtered(val priority: SymbolSection, val section: SymbolSection = priority) : UiMode
 }
 
 internal enum class UiOverlay {
@@ -38,6 +39,7 @@ internal sealed interface UiEvent {
     data class OpenBrowser(val section: SymbolSection) : UiEvent
     data class ChangeSection(val section: SymbolSection) : UiEvent
     data object OpenSearch : UiEvent
+    data object ExpandSearch : UiEvent
     data class ShowOverlay(val overlay: UiOverlay) : UiEvent
     data object HideOverlay : UiEvent
     data object Back : UiEvent
@@ -56,7 +58,7 @@ internal data class SearchToken(val editorEpoch: Long, val revision: Long)
  * directly invokes editor/recognition code.
  *
  * The IME owns actual editor/query sessions, overlays and rendering. It must discard query text
- * when leaving search or changing editor and must verify search tokens before publishing results.
+ * when leaving the active picker session or changing editor and must verify search tokens before publishing results.
  */
 internal class UiTransitionController {
     var state = ImeUiState()
@@ -117,13 +119,19 @@ internal class UiTransitionController {
                 if (state.canBrowseSymbols)
                     state.copy(mode = UiMode.Browsing(event.section), overlay = null)
                 else null
-            is UiEvent.ChangeSection ->
-                if (state.mode is UiMode.Browsing)
-                    state.copy(mode = UiMode.Browsing(event.section), overlay = null)
-                else null
-            UiEvent.OpenSearch ->
-                (state.mode as? UiMode.Browsing)?.let {
-                    state.copy(mode = UiMode.Searching(it.section), overlay = null)
+            is UiEvent.ChangeSection -> when (val mode = state.mode) {
+                is UiMode.Browsing -> state.copy(mode = UiMode.Browsing(event.section), overlay = null)
+                is UiMode.Filtered -> state.copy(mode = mode.copy(section = event.section), overlay = null)
+                else -> null
+            }
+            UiEvent.OpenSearch -> when (val mode = state.mode) {
+                is UiMode.Browsing -> state.copy(mode = UiMode.Searching(mode.section), overlay = null)
+                is UiMode.Filtered -> state.copy(mode = UiMode.Searching(mode.priority), overlay = null)
+                else -> null
+            }
+            UiEvent.ExpandSearch ->
+                (state.mode as? UiMode.Searching)?.let {
+                    state.copy(mode = UiMode.Filtered(it.priority), overlay = null)
                 }
             is UiEvent.ShowOverlay -> state.copy(overlay = event.overlay)
             UiEvent.HideOverlay -> state.copy(overlay = null)
@@ -131,6 +139,7 @@ internal class UiTransitionController {
                 if (state.overlay != null) state.copy(overlay = null)
                 else when (val mode = state.mode) {
                     is UiMode.Searching -> state.copy(mode = UiMode.Browsing(mode.priority))
+                    is UiMode.Filtered -> state.copy(mode = UiMode.Searching(mode.priority))
                     is UiMode.Browsing -> state.copy(mode = UiMode.Typing)
                     UiMode.Typing -> state
                 }
