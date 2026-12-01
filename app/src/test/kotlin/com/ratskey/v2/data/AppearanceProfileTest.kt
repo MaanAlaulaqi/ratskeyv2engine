@@ -56,6 +56,20 @@ class AppearanceProfileTest {
         assertEquals("✨", TrailSettings(glyph = "\n✨\t").normalized().glyph)
     }
 
+    @Test fun textGlowDefaultsOffAndClampsIntensityAndRadius() {
+        val off = AppearanceProfile().textGlow
+        assertFalse(off.active(off.keys))
+        assertFalse(off.active(off.hints))
+        assertFalse(off.active(off.candidates))
+        val glow = TextGlow(0x80e01090.toInt(), 99f, 50, keys = true).normalized()
+        assertEquals(6f, glow.radiusDp)
+        assertEquals(0x40e01090, glow.shadowColor())
+        assertTrue(glow.active(glow.keys))
+        assertFalse(glow.active(glow.hints))
+        assertFalse(glow.copy(intensity = 0).active(true))
+        assertEquals(2f, glow.copy(radiusDp = Float.NaN).normalized().radiusDp)
+    }
+
     @Test fun allTrailStylesHaveStableNames() {
         assertEquals(setOf("CLASSIC", "NEON", "DOTTED", "SPARKLES", "CHARACTERS", "EMOJI", "COMET", "RAINBOW", "OFF"), TrailStyle.entries.map { it.name }.toSet())
     }

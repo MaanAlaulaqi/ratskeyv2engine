@@ -45,6 +45,21 @@ internal object AppearanceVisualAudit {
                 check(view.recognitionGeometry?.keys == baseline)
                 view.draw(Canvas(bitmap))
             }
+            view.theme = theme
+            view.draw(Canvas(bitmap))
+            val original = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(original, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            view.theme = theme.copy(appearance = theme.appearance.copy(
+                textGlow = com.ratskey.v2.data.TextGlow(0xffff0077.toInt(), 4f, 100, keys = true, hints = true)))
+            view.draw(Canvas(bitmap))
+            val glowing = IntArray(original.size)
+            bitmap.getPixels(glowing, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            check(!original.contentEquals(glowing)) { "Text glow did not change rendered pixels" }
+            check(view.recognitionGeometry?.keys == baseline)
+            view.theme = theme
+            view.draw(Canvas(bitmap))
+            bitmap.getPixels(glowing, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            check(original.contentEquals(glowing)) { "Disabling glow did not restore baseline pixels" }
         } finally { bitmap.recycle() }
 
         fun findGrid(v: View): GridView? {

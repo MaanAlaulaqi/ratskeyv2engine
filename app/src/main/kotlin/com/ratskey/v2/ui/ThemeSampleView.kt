@@ -115,6 +115,10 @@ internal class ThemeSampleView(context: Context, theme: KeyboardTheme) : View(co
         p.textSize = minOf(desired * resources.displayMetrics.scaledDensity, rect.height() * .65f)
         val measured = p.measureText(label)
         if (measured > rect.width() * .9f && measured > 0) p.textSize *= rect.width() * .9f / measured
+        val glow = theme.appearance.textGlow
+        val enabled = glow.active(if (toolbar) glow.candidates else mode == 3 && glow.keys)
+        if (enabled) p.setShadowLayer(glow.radiusDp * density, 0f, 0f, glow.shadowColor())
         canvas.drawText(label, rect.centerX(), rect.centerY() - (p.ascent() + p.descent()) / 2, p)
+        if (enabled) p.clearShadowLayer()
     }
 }

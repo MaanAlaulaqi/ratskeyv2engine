@@ -29,6 +29,14 @@ internal object AppearanceProfileJson {
             put("firstTrail", encodeTrail(p.firstTrail))
             put("secondTrail", encodeTrail(p.secondTrail))
             put("reducedMotion", p.reducedMotion)
+            put("textGlow", JSONObject().apply {
+                put("color", p.textGlow.color)
+                put("radiusDp", p.textGlow.radiusDp.toDouble())
+                put("intensity", p.textGlow.intensity)
+                put("keys", p.textGlow.keys)
+                put("hints", p.textGlow.hints)
+                put("candidates", p.textGlow.candidates)
+            })
         }
     }
 
@@ -53,6 +61,16 @@ internal object AppearanceProfileJson {
             firstTrail = decodeTrail(json.optJSONObject("firstTrail"), defaults.firstTrail),
             secondTrail = decodeTrail(json.optJSONObject("secondTrail"), defaults.secondTrail),
             reducedMotion = json.optBoolean("reducedMotion", defaults.reducedMotion),
+            textGlow = json.optJSONObject("textGlow")?.let { g ->
+                TextGlow(
+                    color = g.optInt("color", defaults.textGlow.color),
+                    radiusDp = g.float("radiusDp", defaults.textGlow.radiusDp),
+                    intensity = g.optInt("intensity", defaults.textGlow.intensity),
+                    keys = g.optBoolean("keys", false),
+                    hints = g.optBoolean("hints", false),
+                    candidates = g.optBoolean("candidates", false),
+                )
+            } ?: defaults.textGlow,
         ).normalized()
     }
 

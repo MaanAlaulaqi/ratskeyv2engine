@@ -38,6 +38,7 @@ internal object AppearanceProfileAudit {
                 thicknessDp = 3f, particleSizeDp = 12f, opacity = 70,
                 glow = 65, spacingDp = 11f, fadeMs = 600, glyph = "✦"),
             reducedMotion = true,
+            textGlow = com.ratskey.v2.data.TextGlow(0xffe02080.toInt(), 3.2f, 70, keys = true, candidates = true),
         )
         val theme = base.copy(appearance = appearance)
         check(store.decode(store.encode(theme)) == theme)

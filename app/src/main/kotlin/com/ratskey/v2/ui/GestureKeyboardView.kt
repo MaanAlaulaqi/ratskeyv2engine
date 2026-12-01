@@ -521,6 +521,11 @@ class GestureKeyboardView(
         }
         val focusedKey = if (virtualKeysDelegate.isInitialized()) virtualKeys.focusedKey else null
         val keyStyle = theme.appearance.keys
+        val glow = theme.appearance.textGlow
+        val glowColor = glow.shadowColor()
+        val glowRadius = glow.radiusDp * density
+        val labelGlow = glow.active(glow.keys)
+        val hintGlow = glow.active(glow.hints)
         val borderWidth = density * keyStyle.borderDp
         for (visual in visualKeys) {
             val key = visual.key
@@ -572,13 +577,17 @@ class GestureKeyboardView(
             val text = if (events.capital()) visual.capitalText else visual.normalText
             paint.typeface = text.label.typeface
             paint.textSize = text.label.size
+            if (labelGlow) paint.setShadowLayer(glowRadius, 0f, 0f, glowColor)
             canvas.drawText(text.label.value, rect.centerX(), text.label.baseline, paint)
+            if (labelGlow) paint.clearShadowLayer()
             text.hint?.let { hint ->
                 paint.typeface = hint.typeface
                 paint.textSize = hint.size
                 paint.textAlign = Paint.Align.RIGHT
                 paint.alpha = 200
+                if (hintGlow) paint.setShadowLayer(glowRadius, 0f, 0f, glowColor)
                 canvas.drawText(hint.value, rect.right - 3 * density, hint.baseline, paint)
+                if (hintGlow) paint.clearShadowLayer()
                 paint.alpha = 255
             }
         }
@@ -641,12 +650,16 @@ class GestureKeyboardView(
             paint.color = theme.text
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = cell * 1.5f
+            val glow = theme.appearance.textGlow
+            val enabled = glow.active(glow.keys)
+            if (enabled) paint.setShadowLayer(glow.radiusDp * density, 0f, 0f, glow.shadowColor())
             canvas.drawText(
                 events.punctuationLabel(value).toString(),
                 x,
                 y - (paint.ascent() + paint.descent()) / 2,
                 paint,
             )
+            if (enabled) paint.clearShadowLayer()
         }
     }
 

@@ -70,6 +70,13 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("font-$candidateId")
             ui.requireControl(FontCatalog.label(keyId) + "  ›")
             ui.screenshot("font-$keyId")
+            ui.requireControl("Glow on key labels") { it.isCheckable }
+            if (!active.appearance.textGlow.keys) ui.click("Glow on key labels", scroll = "ScrollView")
+            if (!active.appearance.textGlow.hints) ui.click("Glow on secondary hints", scroll = "ScrollView")
+            if (!active.appearance.textGlow.candidates) ui.click("Glow on candidates & toolbar", scroll = "ScrollView")
+            ui.setProgress("Glow radius (dp ×10)", 30f)
+            ui.setProgress("Glow intensity (%)", 80f)
+            ui.screenshot("text-glow")
             ui.click("Keys", scroll = "HorizontalScrollView")
             ui.setProgress("Corner radius (dp ×10)", 90f)
             ui.click("Trails", scroll = "HorizontalScrollView")
@@ -98,10 +105,12 @@ internal object PersonalizationEditorAudit {
             check(appearance.firstTrail.style == TrailStyle.NEON)
             check(appearance.secondTrail.style == TrailStyle.EMOJI)
             check(appearance.density == SymbolDensity.COMFORTABLE)
+            check(appearance.textGlow.keys && appearance.textGlow.hints && appearance.textGlow.candidates)
+            check(appearance.textGlow.radiusDp == 3f && appearance.textGlow.intensity == 80)
             check(store.original(saved) == active.copy(name = saved)) { "Reset baseline changed with edits" }
             check(store.active() == active)
             check(store.profiles().filterNot { it.name == saved } == before)
-            report.appendLine("PASS explicit inactive Save persists Arabic and typewriter fonts, key visuals, independent finger styles and density; original profile is untouched")
+            report.appendLine("PASS explicit inactive Save persists Arabic and typewriter fonts, key visuals, independent finger styles, text glow and density; original profile is untouched")
             store.delete(saved)
             assertUnchanged()
 

@@ -11,6 +11,7 @@ data class AppearanceProfile(
     val firstTrail: TrailSettings = TrailSettings(color = 0xff41d3e2.toInt()),
     val secondTrail: TrailSettings = TrailSettings(color = 0xffbf8cff.toInt()),
     val reducedMotion: Boolean = false,
+    val textGlow: TextGlow = TextGlow(),
 ) {
     fun normalized() = copy(
         typography = typography?.normalized(),
@@ -19,9 +20,30 @@ data class AppearanceProfile(
         keys = keys.normalized(),
         firstTrail = firstTrail.normalized(),
         secondTrail = secondTrail.normalized(),
+        textGlow = textGlow.normalized(),
     )
 
     fun trail(index: Int): TrailSettings = if (index % 2 == 0) firstTrail else secondTrail
+}
+
+/** Opt-in visual-only text shadow; old profiles render exactly as before. */
+data class TextGlow(
+    val color: Int = 0xffff46ae.toInt(),
+    val radiusDp: Float = 2f,
+    val intensity: Int = 60,
+    val keys: Boolean = false,
+    val hints: Boolean = false,
+    val candidates: Boolean = false,
+) {
+    fun normalized() = copy(
+        radiusDp = radiusDp.bounded(0f, 6f, 2f),
+        intensity = intensity.coerceIn(0, 100),
+    )
+
+    fun shadowColor(): Int = (color and 0x00ffffff) or
+        (((color ushr 24) * intensity.coerceIn(0, 100) / 100) shl 24)
+
+    fun active(roleEnabled: Boolean) = roleEnabled && radiusDp > 0f && shadowColor() ushr 24 > 0
 }
 
 data class ProfileTypography(

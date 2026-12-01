@@ -51,6 +51,11 @@ object AppearanceRandomizer {
         if (AppearanceCategory.FONTS !in locked) {
             appearance = appearance.copy(
                 keyFont = font(random), candidateFont = font(random),
+                textGlow = TextGlow(
+                    color = if (AppearanceCategory.COLORS in locked) source.accent else chosen.accent,
+                    radiusDp = random.nextInt(10, 31) / 10f, intensity = random.nextInt(35, 76),
+                    keys = random.nextBoolean(), hints = random.nextBoolean(), candidates = random.nextBoolean(),
+                ),
                 typography = ProfileTypography(
                     random.nextInt(31, 44), random.nextInt(10, 14),
                     random.nextInt(16, 21), random.nextInt(13, 17),

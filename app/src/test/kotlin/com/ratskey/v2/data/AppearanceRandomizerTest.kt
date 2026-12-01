@@ -34,6 +34,7 @@ class AppearanceRandomizerTest {
                     assertEquals(source.appearance.keyFont, a.keyFont)
                     assertEquals(source.appearance.candidateFont, a.candidateFont)
                     assertEquals(source.appearance.typography, a.typography)
+                    assertEquals(source.appearance.textGlow, a.textGlow)
                 }
                 AppearanceCategory.KEYS -> assertEquals(source.appearance.keys, a.keys)
                 AppearanceCategory.TRAILS -> {

@@ -134,5 +134,36 @@ internal object FontLibraryAudit {
             "Arabic candidate did not use cached script fallback"
         }
 
+        // Inspect the real toolbar state transitions, not just a model of them.
+        fun visible(v: View, label: String): Boolean {
+            if (v.visibility != View.VISIBLE) return false
+            if (v is TextView && v.text.toString() == label) return true
+            if (v is ViewGroup) for (i in 0 until v.childCount)
+                if (visible(v.getChildAt(i), label)) return true
+            return false
+        }
+        fun toolGroup(v: View): View? {
+            if (v.contentDescription == "Swipeable keyboard toolbar") return v
+            if (v is ViewGroup) for (i in 0 until v.childCount)
+                toolGroup(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        fun item(label: String) = KeyboardDisplayBar.Item(label, { error("Unexpected tool activation") })
+        val pages = listOf(listOf(item("Emoji"), item("Copy"), item("Paste")),
+            listOf(item("Unicode"), item("Emotes")), listOf(item("Language"), item("Layout"), item("Settings")))
+        bar.renderTools(pages)
+        val tools = checkNotNull(toolGroup(bar))
+        check(tools.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+        check(visible(bar, "Unicode") && !visible(bar, "Copy"))
+        bar.render(KeyboardDisplayBar.Mode.CANDIDATES, listOf(item("cat"), item("car")))
+        check(visible(bar, "cat") && !visible(bar, "Unicode"))
+        check(!tools.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+        bar.renderTools(pages)
+        check(visible(bar, "Unicode") && !visible(bar, "Copy")) { "Idle toolbar page was not restored after candidates" }
+        bar.renderTools(listOf(listOf(item("Paste")), emptyList(), pages.last()))
+        check(!visible(bar, "Copy") && !visible(bar, "Unicode"))
+        check(tools.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null))
+        check(visible(bar, "Paste") && !visible(bar, "Copy") && !visible(bar, "Emotes"))
+
     }
 }

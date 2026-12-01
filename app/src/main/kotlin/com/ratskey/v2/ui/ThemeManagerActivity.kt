@@ -751,6 +751,7 @@ class ThemeManagerActivity : Activity() {
         fontControl("Candidate and toolbar font", appearance.candidateFont) { choice ->
             editAppearance { it.copy(candidateFont = choice) }
         }
+        renderTextGlow()
         section("Typography size")
         val inherited = appearance.typography == null
         body.addView(action(if (inherited) "Device default sizes · Override for this profile" else "Profile sizes · Use device defaults") {
@@ -770,6 +771,36 @@ class ThemeManagerActivity : Activity() {
         slider("Hints (sp)", 9, 16, typography.hintSp) { v -> change { it.copy(hintSp = v) } }
         slider("Candidates (sp)", 14, 24, typography.candidateSp) { v -> change { it.copy(candidateSp = v) } }
         slider("Toolbar (sp)", 12, 19, typography.toolbarSp) { v -> change { it.copy(toolbarSp = v) } }
+    }
+
+    private fun renderTextGlow() {
+        section("Text glow")
+        body.addView(text("A soft, colored halo around text. Enable each surface independently.", 14f))
+        val glow = draft!!.appearance.textGlow
+        fun update(change: (com.ratskey.v2.data.TextGlow) -> com.ratskey.v2.data.TextGlow) =
+            editAppearance { it.copy(textGlow = change(it.textGlow)) }
+
+        fun toggle(label: String, value: Boolean, change: (Boolean) -> Unit) {
+            body.addView(Switch(this).apply {
+                text = label
+                setTextColor(chrome.primaryText)
+                isChecked = value
+                setOnCheckedChangeListener { _, checked -> change(checked) }
+            })
+        }
+        toggle("Glow on key labels", glow.keys) { update { g -> g.copy(keys = it) } }
+        toggle("Glow on secondary hints", glow.hints) { update { g -> g.copy(hints = it) } }
+        toggle("Glow on candidates & toolbar", glow.candidates) { update { g -> g.copy(candidates = it) } }
+        body.addView(action("Glow color · " + String.format("#%08X", glow.color)) {
+            pickThemeColor(this, "Glow color", draft!!.appearance.textGlow.color, true) { color ->
+                update { it.copy(color = color) }
+                renderControls()
+            }
+        })
+        slider("Glow radius (dp ×10)", 0, 60, (glow.radiusDp * 10).roundToInt()) { v ->
+            update { it.copy(radiusDp = v / 10f) }
+        }
+        slider("Glow intensity (%)", 0, 100, glow.intensity) { v -> update { it.copy(intensity = v) } }
     }
 
     private fun renderKeys() {

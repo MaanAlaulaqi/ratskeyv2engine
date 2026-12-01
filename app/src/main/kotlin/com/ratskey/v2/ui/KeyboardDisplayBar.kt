@@ -194,6 +194,10 @@ internal class KeyboardDisplayBar(context: Context) :
                 !item.enabled && mode == Mode.SEARCH -> tokens?.mutedText ?: palette.text
                 else -> palette.text
             })
+            val glow = palette.appearance.textGlow
+            val glowEnabled = glow.active(glow.candidates)
+            cell.setShadowLayer(if (glowEnabled) glow.radiusDp * resources.displayMetrics.density else 0f,
+                0f, 0f, if (glowEnabled) glow.shadowColor() else 0)
             cell.markerColor = if (primary) readableAccent(palette) else 0
             cell.separatorColor = palette.border
             cell.separator = index != items.lastIndex
