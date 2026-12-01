@@ -1514,8 +1514,18 @@ class SwipeInstrumentation : Instrumentation() {
         await("single capital consumed") { text(normal) == "A" && shiftState("Lowercase") }
         runOnMainSync { normal.setText("") }
         SystemClock.sleep(450)
-        hit(-1)
-        hit(-1)
+        // Send the whole double tap without waiting on emulator rendering between taps.
+        // Production's 350 ms window is unchanged.
+        val shiftKey = layout.keys.first { it.spec.code == -1 }.geometry
+        val shiftPoint = (board.left + shiftKey.x + shiftKey.width / 2f) to
+            (board.top + shiftKey.y + shiftKey.height / 2f)
+        repeat(2) {
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to shiftPoint), sync = false)
+            SystemClock.sleep(20)
+            inject(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to shiftPoint), sync = false)
+            SystemClock.sleep(25)
+        }
         await("caps lock") { shiftState("Caps lock on") }
         SystemClock.sleep(200)
         screenshot("shift-locked")
