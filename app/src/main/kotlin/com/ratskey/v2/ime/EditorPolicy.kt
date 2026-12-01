@@ -9,6 +9,8 @@ data class EditorPolicy(
     val learning: Boolean,
     val numeric: Boolean,
     val phone: Boolean,
+    val address: Boolean = false,
+    val suggestions: Boolean = !literal,
 ) {
     companion object {
         fun from(info: EditorInfo): EditorPolicy = from(info.inputType, info.imeOptions)
@@ -26,24 +28,28 @@ data class EditorPolicy(
                         )) ||
                     (type == InputType.TYPE_CLASS_NUMBER &&
                         variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
-            val literal =
-                password ||
-                    type != InputType.TYPE_CLASS_TEXT ||
-                    inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0 ||
+            // NO_SUGGESTIONS is an editor preference, not a password or raw input type.
+            val address =
+                type == InputType.TYPE_CLASS_TEXT &&
                     variation in
                         setOf(
                             InputType.TYPE_TEXT_VARIATION_URI,
                             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
                             InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
                         )
+            val literal = password || address || type != InputType.TYPE_CLASS_TEXT
+            val suggestions =
+                !literal && inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0
             val learning =
-                !password && imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
+                suggestions && imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
             return EditorPolicy(
                 literal,
                 password,
                 learning,
                 type == InputType.TYPE_CLASS_NUMBER || type == InputType.TYPE_CLASS_DATETIME,
                 type == InputType.TYPE_CLASS_PHONE,
+                address,
+                suggestions,
             )
         }
     }

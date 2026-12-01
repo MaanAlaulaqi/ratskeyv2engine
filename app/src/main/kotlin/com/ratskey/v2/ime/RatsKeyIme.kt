@@ -267,7 +267,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         keyboard.theme = themes.active()
         root.background = ThemeSurface(keyboard.theme.deck, keyboard.theme.deckFill)
         refreshTypography()
-        keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:$symbols")
+        keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:${editorPolicy.address}:$symbols")
         keyboard.refreshShiftIndicator()
         session.setGeometry(keyboard.recognitionGeometry)
         keyboard.post {
@@ -394,6 +394,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onLongPress(key: PositionedKey, capital: Boolean): Boolean {
         return when (key.spec.code) {
+            46 -> {
+                if (editorPolicy.address) {
+                    session.explicitText(".com")
+                    true
+                } else false
+            }
             -120 -> {
                 showLanguageMenu()
                 true
@@ -429,7 +435,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun secondaryHint(key: PositionedKey, capital: Boolean): String? =
-        alternateChoices(key).firstOrNull()?.let {
+        if (key.spec.code == 46 && editorPolicy.address) ".com"
+        else alternateChoices(key).firstOrNull()?.let {
             KeyAlternates.label(KeyAlternates.output(it, capital))
         }
 
@@ -555,7 +562,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!::displayBar.isInitialized) return
         val mode: KeyboardDisplayBar.Mode
         val items: List<KeyboardDisplayBar.Item>
-        if (!editorPolicy.literal && (candidateState.isNotEmpty() || typedToSave != null)) {
+        if (editorPolicy.suggestions && (candidateState.isNotEmpty() || typedToSave != null)) {
             mode = KeyboardDisplayBar.Mode.CANDIDATES
             items = buildList {
                 candidateState.forEach { candidate ->

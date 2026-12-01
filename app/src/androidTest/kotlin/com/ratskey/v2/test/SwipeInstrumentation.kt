@@ -24,12 +24,14 @@ class SwipeInstrumentation : Instrumentation() {
     private var languageAuditOnly = false
     private var languageLiveOnly = false
     private var toolbarAuditOnly = false
+    private var fieldAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         languageAuditOnly = arguments?.getString("languageAuditOnly") == "true"
         languageLiveOnly = arguments?.getString("languageLiveOnly") == "true"
         toolbarAuditOnly = arguments?.getString("toolbarAuditOnly") == "true"
+        fieldAuditOnly = arguments?.getString("fieldAuditOnly") == "true"
         start()
     }
 
@@ -54,7 +56,7 @@ class SwipeInstrumentation : Instrumentation() {
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
-            if (languageLiveOnly || toolbarAuditOnly) {
+            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly) {
                 val activity =
                     startActivitySync(
                         Intent(targetContext, SetupActivity::class.java)
@@ -63,7 +65,9 @@ class SwipeInstrumentation : Instrumentation() {
                         as SetupActivity
                 val normal = activity.findViewById<EditText>(android.R.id.input)
                 focus(activity, normal)
-                if (toolbarAuditOnly) {
+                if (fieldAuditOnly) {
+                    runFieldAudit(activity, normal)
+                } else if (toolbarAuditOnly) {
                     runToolbarAudit(normal)
                     runTypographyAudit(activity)
                 } else runLiveLanguageAudit(normal)
@@ -1150,6 +1154,103 @@ class SwipeInstrumentation : Instrumentation() {
                     putString("stream", "\n$report\nFAIL: ${error.stackTraceToString()}")
                 },
             )
+        }
+    }
+
+    private fun runFieldAudit(activity: SetupActivity, normal: EditText) {
+        val input = android.text.InputType.TYPE_CLASS_TEXT
+        val originalType = normal.inputType
+        fun setField(variation: Int) {
+            runOnMainSync {
+                normal.setText("")
+                normal.setRawInputType(input or variation)
+                activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            }
+            SystemClock.sleep(600)
+        }
+        val layouts = LayoutRepository(targetContext)
+        val lang = layouts.language("en")
+        fun point(code: Int): Pair<Float, Float> {
+            val board = waitForKeyboard()
+            val layout = layouts.build(lang.layout, board.width(), board.height() / 4)
+            val key = layout.keys.first { it.spec.code == code }.geometry
+            return (board.left + key.x + key.width / 2f) to (board.top + key.y + key.height / 2f)
+        }
+        fun press(code: Int) {
+            val p = point(code)
+            tap(p.first, p.second)
+        }
+        fun holdPeriod() {
+            val p = point(46)
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to p))
+            SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 200L)
+            inject(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to p))
+            SystemClock.sleep(150)
+        }
+        fun swipeCat() {
+            val c = point('c'.code)
+            val a = point('a'.code)
+            val t = point('t'.code)
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to c))
+            SystemClock.sleep(35)
+            inject(time, time + 35, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to c, 1 to a))
+            SystemClock.sleep(20)
+            inject(time, time + 55, MotionEvent.ACTION_MOVE, listOf(0 to midpoint(c, t), 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 80, MotionEvent.ACTION_MOVE, listOf(0 to t, 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 105, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to t, 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 130, MotionEvent.ACTION_UP, listOf(0 to t))
+        }
+        try {
+            setField(android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+            await("recognition ready in no-suggestions field") { findCandidate("☺ Emoji") != null }
+            swipeCat()
+            await("no-suggestions field recognizes cat") { text(normal) == "cat" }
+            check(findCandidate("cat") == null)
+            check(findCandidate("Copy") != null)
+            report.appendLine("PASS no-suggestions text retains two-finger recognition without candidates")
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(250)
+            for (c in "teh ") press(c.code)
+            await("no-suggestions field does not correct taps") { text(normal) == "teh " }
+            report.appendLine("PASS no-suggestions manual typing does not autocorrect")
+            for (variation in listOf(android.text.InputType.TYPE_TEXT_VARIATION_URI,
+                android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)) {
+                setField(variation)
+                await("address toolbar") { findCandidate("Copy") != null }
+                press('a'.code)
+                holdPeriod()
+                await("address .com shortcut") { text(normal) == "a.com" }
+                press(46)
+                await("address regular period") { text(normal) == "a.com." }
+                screenshot("address-mode")
+            }
+            report.appendLine("PASS URI, email and web-email fields hold period for .com and tap for period")
+            setField(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
+            await("password toolbar") { findCandidate("Paste") != null && findCandidate("Copy") == null }
+            press('a'.code)
+            holdPeriod()
+            await("password period remains literal") { text(normal) == "a." }
+            press(32)
+            press(32)
+            await("password spaces remain literal") { text(normal) == "a.  " }
+            report.appendLine("PASS true password remains literal, no .com shortcut or copy")
+            setField(android.text.InputType.TYPE_TEXT_VARIATION_NORMAL)
+            await("normal toolbar") { findCandidate("☺ Emoji") != null }
+            swipeCat()
+            await("normal recognition restored") { text(normal) == "cat" && findCandidate("cat") != null }
+            report.appendLine("PASS ordinary text restores recognition and suggestions after password")
+        } finally {
+            runOnMainSync {
+                normal.setText("")
+                normal.setRawInputType(originalType)
+                activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            }
         }
     }
 

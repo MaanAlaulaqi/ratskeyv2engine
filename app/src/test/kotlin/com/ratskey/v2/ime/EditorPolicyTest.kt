@@ -18,6 +18,8 @@ class EditorPolicyTest {
         for (type in types) {
             val policy = EditorPolicy.from(type, EditorInfo.IME_ACTION_DONE)
             assertTrue(policy.password)
+            assertFalse(policy.address)
+            assertFalse(policy.suggestions)
             assertTrue(policy.literal)
             assertFalse(policy.learning)
         }
@@ -41,10 +43,40 @@ class EditorPolicyTest {
             listOf(
                 InputType.TYPE_TEXT_VARIATION_URI,
                 InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
             )) {
             val policy = EditorPolicy.from(InputType.TYPE_CLASS_TEXT or variation, 0)
             assertTrue(policy.literal)
             assertFalse(policy.password)
+            assertTrue(policy.address)
+            assertFalse(policy.suggestions)
+            assertFalse(policy.learning)
+        }
+    }
+    @Test
+    fun noSuggestionsFlagDoesNotDisableNormalTypingAndSwipeRecognition() {
+        val policy = EditorPolicy.from(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0
+        )
+        assertFalse(policy.password)
+        assertFalse(policy.literal)
+        assertFalse(policy.suggestions)
+        assertFalse(policy.address)
+        assertFalse(policy.learning)
+    }
+
+    @Test
+    fun ordinaryFieldsAndPostalAddressesAreNotDigitalAddresses() {
+        for (variation in listOf(InputType.TYPE_TEXT_VARIATION_NORMAL,
+            InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_EMAIL_SUBJECT,
+            InputType.TYPE_TEXT_VARIATION_FILTER,
+            InputType.TYPE_TEXT_VARIATION_PERSON_NAME)) {
+            val policy = EditorPolicy.from(InputType.TYPE_CLASS_TEXT or variation, 0)
+            assertFalse(policy.literal)
+            assertFalse(policy.password)
+            assertFalse(policy.address)
+            assertTrue(policy.suggestions)
         }
     }
 }

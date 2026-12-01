@@ -299,7 +299,8 @@ class TypingSession(
             val geo = geometry
             val input = traces.toList()
             if (
-                !swipeComplete &&
+                policy.suggestions &&
+                    !swipeComplete &&
                     geo != null &&
                     input.isNotEmpty() &&
                     (typed.length > 1 || typed == "i")
