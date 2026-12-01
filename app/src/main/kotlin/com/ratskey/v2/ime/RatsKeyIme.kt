@@ -210,7 +210,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         keyboard.theme = themes.active()
         root.setBackgroundColor(keyboard.theme.deck)
-        keyboard.showLayout(selected, alpha)
+        keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:$symbols")
         session.setGeometry(keyboard.recognitionGeometry)
         keyboard.post {
             if (::keyboard.isInitialized) session.setGeometry(keyboard.recognitionGeometry)
@@ -327,22 +327,71 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 !editorPolicy.password
             }
             else -> {
-                val alternates =
-                    if (language.rtl) ArabicAlternates.forCode(key.spec.code)
-                    else
-                        key.spec.codes
-                            .drop(1)
-                            .filter { it >= 0 }
-                            .map { String(Character.toChars(it)) }
+                val alternates = alternateChoices(key)
                 if (alternates.isEmpty()) false
                 else {
-                    menu(alternates) { value ->
-                        session.explicitText(if (capital) value.uppercase() else value)
-                    }
+                    alternateMenu(key, alternates, capital)
                     true
                 }
             }
         }
+    }
+
+    private fun alternateChoices(key: PositionedKey): List<String> {
+        // The period's existing radial punctuation gesture takes precedence in ordinary text.
+        if (key.spec.code == 46 && editingGesturesEnabled()) return emptyList()
+        return KeyAlternates.choices(key.spec.code, key.spec.codes.drop(1), language.rtl)
+    }
+
+    override fun secondaryHint(key: PositionedKey, capital: Boolean): String? =
+        alternateChoices(key).firstOrNull()?.let {
+            KeyAlternates.label(KeyAlternates.output(it, capital))
+        }
+
+    private fun alternateMenu(key: PositionedKey, values: List<String>, capital: Boolean) {
+        if (!keyboard.isAttachedToWindow) return
+        dismissPopup()
+        val columns = minOf(5, values.size)
+        val cell = dp(52)
+        val grid =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                setBackgroundColor(keyboard.theme.deck)
+            }
+        val window =
+            PopupWindow(grid, cell * columns + dp(8), -2, false).apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(keyboard.theme.deck))
+                isOutsideTouchable = true
+                inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            }
+        values.chunked(columns).forEach { items ->
+            val row = LinearLayout(this)
+            items.forEach { value ->
+                val output = KeyAlternates.output(value, capital)
+                val button =
+                    chip(KeyAlternates.label(output)) {
+                        window.dismiss()
+                        session.insertAlternate(output)
+                        if (shift == 1) {
+                            shift = 0
+                            autoShift = false
+                            keyboard.invalidate()
+                        }
+                    }
+                row.addView(button, LinearLayout.LayoutParams(cell, cell))
+            }
+            grid.addView(row)
+        }
+        popup = window
+        val location = IntArray(2).also(keyboard::getLocationOnScreen)
+        val popupWidth = cell * columns + dp(8)
+        val x =
+            (location[0] + key.geometry.x + key.geometry.width / 2 - popupWidth / 2).coerceIn(
+                0,
+                (resources.displayMetrics.widthPixels - popupWidth).coerceAtLeast(0),
+            )
+        window.showAtLocation(keyboard, Gravity.BOTTOM or Gravity.LEFT, x, keyboard.height)
     }
 
     override fun autoCapitalize(enabled: Boolean) {
@@ -481,17 +530,19 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         val scroll = android.widget.ScrollView(this).apply { addView(column) }
         val window =
-            PopupWindow(scroll, dp(220), minOf(dp(320), dp(48) * values.size), true).apply {
+            PopupWindow(scroll, dp(220), minOf(dp(320), dp(48) * values.size), false).apply {
                 setBackgroundDrawable(
                     android.graphics.drawable.ColorDrawable(Color.rgb(35, 45, 58))
                 )
                 isOutsideTouchable = true
+                inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             }
         for (value in values) column.addView(
             chip(value) {
                 window.dismiss()
                 select(value)
-            }
+            },
+            LinearLayout.LayoutParams(-1, dp(48)),
         )
         popup = window
         window.showAtLocation(

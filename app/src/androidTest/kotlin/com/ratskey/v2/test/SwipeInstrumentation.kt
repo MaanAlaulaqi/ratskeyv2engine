@@ -564,6 +564,61 @@ class SwipeInstrumentation : Instrumentation() {
             check(caret() == 0 && text(normal) == graphemeText)
             report.appendLine("PASS trackpad preserves emoji grapheme boundaries")
 
+            fun choosePopup(label: String) {
+                await("popup choice $label") {
+                    uiAutomation.windows
+                        .asSequence()
+                        .mapNotNull { it.root }
+                        .flatMap { it.findAccessibilityNodeInfosByText(label).asSequence() }
+                        .firstOrNull { it.text?.toString() == label && it.isClickable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+            }
+            setEditor("")
+            flick('e'.code, 0f, 0f, hold = true)
+            screenshot("latin-alternates")
+            choosePopup("é")
+            await("accented letter") { text(normal) == "é" }
+            tap(pair('a').first, pair('a').second)
+            val sp = functionPoint(32)
+            tap(sp.first, sp.second)
+            await("explicit accent survives delimiter") { text(normal) == "éa " }
+            report.appendLine("PASS Latin secondary character and accent preservation")
+            setEditor("")
+            flick(-1, 0f, 0f)
+            flick('i'.code, 0f, 0f, hold = true)
+            choosePopup("Í")
+            await("uppercase accent") { text(normal) == "Í" }
+            report.appendLine("PASS shifted Latin secondary character")
+            setEditor("")
+            flick(-120, 0f, 0f, hold = true)
+            val arabic = layouts.language("ar")
+            choosePopup(arabic.name)
+            SystemClock.sleep(500)
+            val arBoard = waitForKeyboard()
+            val arLayout = layouts.build(arabic.layout, arBoard.width(), arBoard.height() / 4)
+            fun arPoint(code: Int): Pair<Float, Float> {
+                val key = arLayout.keys.first { it.spec.code == code }.geometry
+                return (arBoard.left + key.x + key.width / 2f) to
+                    (arBoard.top + key.y + key.height / 2f)
+            }
+            fun holdPoint(p: Pair<Float, Float>) {
+                val down = SystemClock.uptimeMillis()
+                inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to p))
+                SystemClock.sleep(700)
+                inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to p))
+            }
+            val arLetter = arPoint('ا'.code)
+            tap(arLetter.first, arLetter.second)
+            holdPoint(arPoint('ض'.code))
+            screenshot("arabic-alternates")
+            choosePopup("◌َ")
+            await("Arabic combining mark stays attached") { text(normal) == "اَ" }
+            report.appendLine("PASS Arabic secondary mark inserts raw combining character")
+            val arLanguageKey = arPoint(-120)
+            tap(arLanguageKey.first, arLanguageKey.second)
+            SystemClock.sleep(500)
+            waitForKeyboard()
             setEditor("")
             await("readable emoji toolbar button") {
                 findCandidate("☺ Emoji")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true

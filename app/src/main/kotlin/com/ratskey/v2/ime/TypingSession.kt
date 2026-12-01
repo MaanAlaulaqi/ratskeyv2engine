@@ -35,6 +35,7 @@ class TypingSession(
             accepted
         }
     private var composing = ""
+    private var explicitAlternate = false
     private var compositionNeedsRestore = false
     private var reportedComposition = false
 
@@ -143,6 +144,7 @@ class TypingSession(
 
     private fun clearLocal() {
         composing = ""
+        explicitAlternate = false
         compositionNeedsRestore = false
         reportedComposition = false
         traces.clear()
@@ -239,6 +241,25 @@ class TypingSession(
         }
     }
 
+    fun insertAlternate(value: String) {
+        reconcileComposition()
+        if (policy.literal) {
+            commitText(value)
+            return
+        }
+        if (
+            value.all {
+                Character.isLetter(it) ||
+                    Character.getType(it) == Character.NON_SPACING_MARK.toInt()
+            }
+        ) {
+            // Keep deliberately selected marks attached to their base letter and do not silently
+            // autocorrect an explicitly selected accent away when a delimiter is typed.
+            if (value.length == 1) insert(value, null) else explicitText(value)
+            explicitAlternate = true
+        } else explicitText(value)
+    }
+
     private fun insert(value: String, trace: GestureTrace?) {
         val editor = connection() ?: return
         if (policy.literal) {
@@ -283,6 +304,7 @@ class TypingSession(
                     val choices = result?.candidates.orEmpty()
                     if (
                         autoCorrect &&
+                            !explicitAlternate &&
                             choices.isNotEmpty() &&
                             typed.none {
                                 Character.getType(it) == Character.NON_SPACING_MARK.toInt()
@@ -321,6 +343,7 @@ class TypingSession(
         if (composing.isNotEmpty()) connection()?.finishComposingText()
         selection.finishComposition()
         composing = ""
+        explicitAlternate = false
         compositionNeedsRestore = false
         reportedComposition = false
         traces.clear()

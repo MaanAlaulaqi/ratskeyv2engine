@@ -42,6 +42,8 @@ class GestureKeyboardView(
 
         fun onLongPress(key: PositionedKey, capital: Boolean): Boolean
 
+        fun secondaryHint(key: PositionedKey, capital: Boolean): String? = null
+
         fun editingGesturesEnabled(): Boolean = false
 
         fun punctuationLabel(value: Char): Char = value
@@ -97,6 +99,7 @@ class GestureKeyboardView(
             invalidate()
         }
 
+    private var hintContext = ""
     private var displayName = "kbd_qwerty"
     private var alphaName = "kbd_qwerty_alpha"
     private var rowHeight = (55 * density).roundToInt()
@@ -107,7 +110,13 @@ class GestureKeyboardView(
     private var builtDisplay = ""
     private var builtAlpha = ""
 
-    private data class VisualKey(val key: PositionedKey, val rect: RectF, val shader: Shader?)
+    private data class VisualKey(
+        val key: PositionedKey,
+        val rect: RectF,
+        val shader: Shader?,
+        val hint: String?,
+        val capitalHint: String?,
+    )
 
     private var visualKeys: List<VisualKey> = emptyList()
 
@@ -119,8 +128,11 @@ class GestureKeyboardView(
     val recognitionGeometry
         get() = alpha?.geometry
 
-    fun showLayout(displayName: String, alphaName: String) {
+    fun showLayout(displayName: String, alphaName: String, hintContext: String = "") {
+        val hintsChanged = this.hintContext != hintContext
+        this.hintContext = hintContext
         if (this.displayName == displayName && this.alphaName == alphaName && display != null) {
+            if (hintsChanged) rebuildVisuals()
             invalidate()
             return
         }
@@ -184,7 +196,13 @@ class GestureKeyboardView(
                                 Shader.TileMode.CLAMP,
                             )
                     }
-                VisualKey(key, rect, shader)
+                VisualKey(
+                    key,
+                    rect,
+                    shader,
+                    events.secondaryHint(key, false),
+                    events.secondaryHint(key, true),
+                )
             }
     }
 
@@ -268,12 +286,25 @@ class GestureKeyboardView(
             paint.textAlign = Paint.Align.CENTER
             paint.textSize =
                 minOf(g.height * .44f, if (key.spec.code == 32) 14 * density else 21 * density)
+            val hint = if (events.capital()) visual.capitalHint else visual.hint
             canvas.drawText(
                 label(key),
                 rect.centerX(),
                 rect.centerY() - (paint.ascent() + paint.descent()) / 2,
                 paint,
             )
+            if (!hint.isNullOrEmpty()) {
+                paint.textSize = minOf(12 * density, g.height * .23f)
+                paint.textAlign = Paint.Align.RIGHT
+                paint.alpha = 200
+                canvas.drawText(
+                    hint,
+                    rect.right - 4 * density,
+                    rect.top + 3 * density - paint.ascent(),
+                    paint,
+                )
+                paint.alpha = 255
+            }
         }
         if (events.canRecognize()) {
             paint.style = Paint.Style.STROKE
