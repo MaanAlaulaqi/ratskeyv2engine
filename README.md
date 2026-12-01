@@ -117,6 +117,20 @@ stay in place. Password fields do not activate trackpad text snapshots. Ordinary
 remain unchanged. Movement uses system haptic feedback; physical device feel is unverified.
 The snapshot and visible bounds limit navigation in very long/scrolled fields.
 
+## Secondary keys and feedback
+
+Hold a letter to choose an alternate character. Corner hints show the first available
+alternate, including Arabic marks and accented Latin letters. Shift changes the picker
+case; explicitly selected accents are retained during typed-word autocorrection.
+Sound and vibration are independent options in Typing preferences, disabled by default.
+
+While holding space to enter cursor control, use the same finger or a second finger to
+move the cursor. Double-tap and hold with the second finger to select text; release it
+to stop extending the selection. Repeat to extend the same range while the anchor finger
+remains down. After final release an 80 ms grace period permits recontact. Holding at
+an edge repeats grapheme movement within the available text snapshot. Older editors
+still use explicit-newline vertical navigation. Password fields do not activate trackpad mode.
+
 ## Verification
 
 The Kotlin engine has regression tests against the original Java behavioral reference.

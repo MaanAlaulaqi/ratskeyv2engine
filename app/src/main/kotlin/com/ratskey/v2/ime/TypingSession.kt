@@ -29,9 +29,9 @@ class TypingSession(
 
     private val selection = SelectionState()
     private val trackpad =
-        CursorTrackpad(connection) { position ->
-            val accepted = connection()?.setSelection(position, position) == true
-            if (accepted) selection.expectCursor(position)
+        CursorTrackpad(connection) { start, end ->
+            val accepted = connection()?.setSelection(start, end) == true
+            if (accepted) selection.expectSelection(start, end)
             accepted
         }
     private var composing = ""
@@ -446,6 +446,7 @@ class TypingSession(
             swipeComplete = false
             clearCandidates()
             if (composing.isEmpty()) {
+                explicitAlternate = false
                 editor.finishComposingText()
                 selection.finishComposition()
             }
@@ -461,6 +462,13 @@ class TypingSession(
     }
 
     fun moveTrackpad(dx: Float, dy: Float, density: Float) = trackpad.move(dx, dy, density)
+
+    fun selectTrackpad(active: Boolean) = trackpad.selectMode(active)
+
+    fun edgeTrackpad(horizontal: Int, vertical: Int) = trackpad.edge(horizontal, vertical)
+
+    val trackpadActive: Boolean
+        get() = trackpad.active
 
     fun endTrackpad() = trackpad.end()
 

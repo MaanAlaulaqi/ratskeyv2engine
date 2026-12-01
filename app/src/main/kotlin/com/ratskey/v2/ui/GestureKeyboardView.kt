@@ -59,6 +59,10 @@ class GestureKeyboardView(
 
         fun onTrackpadMove(dx: Float, dy: Float): Boolean = false
 
+        fun onTrackpadSelect(active: Boolean) {}
+
+        fun onTrackpadEdge(horizontal: Int, vertical: Int): Boolean = false
+
         fun onTrackpadEnd() {}
     }
 
@@ -73,7 +77,6 @@ class GestureKeyboardView(
         val color: Int,
         var highlighted: PositionedKey = key,
         var consumed: Boolean = false,
-        var cursor: Boolean = false,
         var lastX: Float = x,
         var lastY: Float = y,
         var hold: Runnable? = null,
@@ -85,8 +88,9 @@ class GestureKeyboardView(
     private val session = MultiTouchSession()
     private val active = LinkedHashMap<Int, Pointer>()
     private val taps = mutableListOf<KeyTap>()
+    private val trackpad = TrackpadTouchController(this, events)
     val isTrackpadActive: Boolean
-        get() = active.values.any { it.cursor }
+        get() = trackpad.active
 
     private data class FinishedTrail(val path: Path, val color: Int)
 
@@ -258,7 +262,7 @@ class GestureKeyboardView(
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = 16 * density
             canvas.drawText(
-                "Cursor control",
+                if (trackpad.selecting) "Selecting text" else "Cursor control",
                 width / 2f,
                 height / 2f - (paint.ascent() + paint.descent()) / 2,
                 paint,
@@ -394,9 +398,20 @@ class GestureKeyboardView(
                 events.onFeedback(FeedbackEvent.HOLD)
             } else if (key.spec.code == 32) {
                 pointer.consumed = true
-                pointer.cursor = events.onTrackpadStart()
-                if (pointer.cursor) events.onFeedback(FeedbackEvent.HOLD)
                 session.discard(id)
+                if (
+                    trackpad.start(
+                        id,
+                        pointer.lastX,
+                        pointer.lastY,
+                        android.os.SystemClock.uptimeMillis(),
+                    )
+                ) {
+                    active.clear()
+                    taps.clear()
+                    session.reset()
+                    events.onFeedback(FeedbackEvent.HOLD)
+                }
             } else if (events.onLongPress(key, capital)) {
                 events.onFeedback(FeedbackEvent.HOLD)
                 pointer.consumed = true
@@ -452,10 +467,8 @@ class GestureKeyboardView(
         if (hypot(x - pointer.x, y - pointer.y) > ViewConfiguration.get(context).scaledTouchSlop) {
             pointer.hold?.let { removeCallbacks(it) }
         }
-        if (!pointer.cursor) {
-            pointer.lastX = x
-            pointer.lastY = y
-        }
+        pointer.lastX = x
+        pointer.lastY = y
         if (pointer.punctuationPreview) {
             pointer.punctuation =
                 EditingGestures.punctuation(
@@ -464,13 +477,7 @@ class GestureKeyboardView(
                     pointer.key.geometry.width / 2f,
                 )
         }
-        if (pointer.cursor) {
-            if (events.onTrackpadMove(x - pointer.lastX, y - pointer.lastY)) {
-                events.onFeedback(FeedbackEvent.CURSOR)
-            }
-            pointer.lastX = x
-            pointer.lastY = y
-        } else if (pointer.tracked && !pointer.consumed) {
+        if (pointer.tracked && !pointer.consumed) {
             val recognition = alpha?.geometry
             val shown = display
             val split =
@@ -501,7 +508,6 @@ class GestureKeyboardView(
     private fun end(event: MotionEvent, index: Int) {
         val id = event.getPointerId(index)
         val pointer = active.remove(id) ?: return
-        if (pointer.cursor) events.onTrackpadEnd()
         pointer.hold?.let { removeCallbacks(it) }
         val x = event.getX(index)
         val y = event.getY(index)
@@ -552,6 +558,7 @@ class GestureKeyboardView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (trackpad.handle(event)) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 resetTouches()
@@ -574,7 +581,7 @@ class GestureKeyboardView(
     }
 
     fun resetTouches() {
-        if (isTrackpadActive) events.onTrackpadEnd()
+        trackpad.end()
         active.values.forEach { it.hold?.let { r -> removeCallbacks(r) } }
         active.clear()
         taps.clear()

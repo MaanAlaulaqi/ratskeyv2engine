@@ -220,6 +220,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             candidatesStart,
             candidatesEnd,
         )
+        if (::keyboard.isInitialized && keyboard.isTrackpadActive && !session.trackpadActive)
+            keyboard.resetTouches()
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
@@ -340,6 +342,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onTrackpadMove(dx: Float, dy: Float) =
         session.moveTrackpad(dx, dy, resources.displayMetrics.density)
+
+    override fun onTrackpadSelect(active: Boolean) = session.selectTrackpad(active)
+
+    override fun onTrackpadEdge(horizontal: Int, vertical: Int) =
+        session.edgeTrackpad(horizontal, vertical)
 
     override fun onTrackpadEnd() = session.endTrackpad()
 

@@ -18,14 +18,19 @@ import java.util.concurrent.Executor
  */
 internal class CursorTrackpad(
     private val connection: () -> InputConnection?,
-    private val select: (Int) -> Boolean,
+    private val select: (Int, Int) -> Boolean,
 ) {
     private var buffer: TrackpadBuffer? = null
+    val active: Boolean
+        get() = buffer != null
+
     private var editor: InputConnection? = null
     private var generation = 0
     private var spatial: Spatial? = null
     private var moved = false
     private var requested = false
+    private var selecting = false
+    private var selectionAnchor: Int? = null
     private var remainderX = 0f
     private var remainderY = 0f
     private val executor = Executor { Handler(Looper.getMainLooper()).post(it) }
@@ -145,14 +150,43 @@ internal class CursorTrackpad(
                 if (horizontal != 0 || vertical != 0) moved = true
                 snapshot.move(horizontal, vertical)
             }
+        return applyTarget(previous, target)
+    }
+
+    fun selectMode(active: Boolean) {
+        selecting = active
+        if (active && selectionAnchor == null) selectionAnchor = buffer?.position
+    }
+
+    fun edge(horizontal: Int, vertical: Int): Boolean {
+        val snapshot = buffer ?: return false
+        if (connection() !== editor) {
+            end()
+            return false
+        }
+        // Relative grapheme steps allow edge scrolling past the originally visible spatial bounds.
+        spatial = null
+        moved = true
+        remainderX = 0f
+        remainderY = 0f
+        val previous = snapshot.position
+        return applyTarget(previous, snapshot.move(horizontal, vertical))
+    }
+
+    private fun applyTarget(previous: Int, target: Int): Boolean {
         if (target == previous) return false
-        if (select(target)) return true
+        val anchor =
+            if (selecting) selectionAnchor ?: previous.also { selectionAnchor = it }
+            else target.also { selectionAnchor = null }
+        if (select(minOf(anchor, target), maxOf(anchor, target))) return true
         end()
         return false
     }
 
     fun end() {
         generation++
+        selecting = false
+        selectionAnchor = null
         if (Build.VERSION.SDK_INT >= 34) editor?.requestCursorUpdates(0)
         editor = null
         buffer = null

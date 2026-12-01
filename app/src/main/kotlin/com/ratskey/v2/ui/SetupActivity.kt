@@ -149,6 +149,10 @@ class SetupActivity : Activity() {
 
                     override fun onFeedback(event: com.ratskey.v2.ime.FeedbackEvent) {}
 
+                    override fun onTrackpadSelect(active: Boolean) {}
+
+                    override fun onTrackpadEdge(horizontal: Int, vertical: Int): Boolean = false
+
                     override fun secondaryHint(key: PositionedKey, capital: Boolean): String? = null
                 },
             )

@@ -5,8 +5,8 @@ internal class SelectionState {
     private var start = 0
     private var end = 0
     private var composingStart: Int? = null
-    private val expected = ArrayDeque<Int>()
-    private val recent = ArrayDeque<Int>()
+    private val expected = ArrayDeque<Pair<Int, Int>>()
+    private val recent = ArrayDeque<Pair<Int, Int>>()
     private var unknownUpdate = false
 
     val cursorEnd
@@ -32,7 +32,7 @@ internal class SelectionState {
         start = cursor
         end = cursor
         composingStart = (cursor - length).coerceAtLeast(0)
-        remember(cursor)
+        remember(cursor to cursor)
         expected.clear()
         unknownUpdate = false
     }
@@ -46,6 +46,11 @@ internal class SelectionState {
     fun expectCursor(position: Int) {
         composingStart = null
         expect(position)
+    }
+
+    fun expectSelection(start: Int, end: Int) {
+        composingStart = null
+        expectRange(start, end)
     }
 
     fun finishComposition() {
@@ -62,16 +67,19 @@ internal class SelectionState {
         unknownUpdate = true
     }
 
-    private fun remember(position: Int) {
-        recent.addLast(position)
+    private fun remember(range: Pair<Int, Int>) {
+        recent.addLast(range)
         if (recent.size > 32) recent.removeFirst()
     }
 
-    private fun expect(position: Int) {
-        start = position
-        end = position
-        expected.addLast(position)
-        remember(position)
+    private fun expect(position: Int) = expectRange(position, position)
+
+    private fun expectRange(start: Int, end: Int) {
+        this.start = start
+        this.end = end
+        val range = start to end
+        expected.addLast(range)
+        remember(range)
         if (expected.size > 32) expected.removeFirst()
     }
 
@@ -80,22 +88,20 @@ internal class SelectionState {
     /** Ignore acknowledgements and delayed duplicates, but not genuine external selection moves. */
     fun update(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int): Boolean {
         if (newStart < 0 || newEnd < 0) return false
-        if (newStart == newEnd) {
-            val match = expected.indexOfLast { it == newEnd }
-            if (match >= 0) {
-                repeat(match + 1) { expected.removeFirst() }
-                if (expected.isEmpty()) {
-                    start = newStart
-                    end = newEnd
-                }
-                return false
+        val range = newStart to newEnd
+        val match = expected.indexOfLast { it == range }
+        if (match >= 0) {
+            repeat(match + 1) { expected.removeFirst() }
+            if (expected.isEmpty()) {
+                start = newStart
+                end = newEnd
             }
+            return false
         }
         if (newStart == start && newEnd == end) return false
         // The host can coalesce updates or deliver an earlier callback after newer text is visible.
         // A move whose old selection is the current cursor is instead a real user action.
-        if (newStart == newEnd && newEnd in recent && (oldStart != start || oldEnd != end))
-            return false
+        if (range in recent && (oldStart != start || oldEnd != end)) return false
         if (unknownUpdate) {
             reset(newStart, newEnd)
             return false

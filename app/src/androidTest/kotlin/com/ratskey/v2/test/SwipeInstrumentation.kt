@@ -568,6 +568,7 @@ class SwipeInstrumentation : Instrumentation() {
             flick(32, 0f, 0f, hold = true)
             check(caret() == 1 && text(normal) == "abc")
             report.appendLine("PASS stationary space hold does not insert whitespace")
+            SystemClock.sleep(120)
             tap(pair('d').first, pair('d').second)
             await("typing resumes at dropped cursor") { text(normal) == "adbc" }
             report.appendLine("PASS typing resumes at trackpad drop position")
@@ -597,6 +598,131 @@ class SwipeInstrumentation : Instrumentation() {
             )
             check(caret() == 0 && text(normal) == graphemeText)
             report.appendLine("PASS trackpad preserves emoji grapheme boundaries")
+
+            // With the anchor finger held, the second finger can track and select independently.
+            setEditor("abcdefghijklmnop", 16)
+            val anchorDown = SystemClock.uptimeMillis()
+            inject(anchorDown, anchorDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
+            SystemClock.sleep(900)
+            val secondary = (pad.first + 100f) to (pad.second - 200f)
+            val secondLeft = (secondary.first - 150f) to secondary.second
+            fun secondDown(pos: Pair<Float, Float>) {
+                inject(
+                    anchorDown,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_POINTER_DOWN or
+                        (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(0 to pad, 1 to pos),
+                )
+            }
+            fun secondUp(pos: Pair<Float, Float>) {
+                inject(
+                    anchorDown,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(0 to pad, 1 to pos),
+                )
+            }
+            fun secondMove(pos: Pair<Float, Float>) {
+                inject(
+                    anchorDown,
+                    SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_MOVE,
+                    listOf(0 to pad, 1 to pos),
+                )
+                SystemClock.sleep(75)
+            }
+            secondDown(secondary)
+            secondMove(secondLeft)
+            await("second finger cursor movement") { caret() < 16 }
+            val afterSecond = caret()
+            secondUp(secondLeft)
+            check(caret() == afterSecond)
+            report.appendLine("PASS second finger tracks while space anchor remains held")
+            fun doubleTapHold(pos: Pair<Float, Float>) {
+                secondDown(pos)
+                SystemClock.sleep(25)
+                secondUp(pos)
+                SystemClock.sleep(60)
+                secondDown(pos)
+            }
+            fun selectionRange(): Pair<Int, Int> {
+                var result = -1 to -1
+                runOnMainSync {
+                    result =
+                        minOf(normal.selectionStart, normal.selectionEnd) to
+                            maxOf(normal.selectionStart, normal.selectionEnd)
+                }
+                return result
+            }
+            doubleTapHold(secondary)
+            val selectTo = (secondary.first - 75f) to secondary.second
+            secondMove(selectTo)
+            await("second finger selection") {
+                val (a, b) = selectionRange()
+                a < b
+            }
+            val firstRange = selectionRange()
+            screenshot("trackpad-selection")
+            secondUp(selectTo)
+            check(selectionRange() == firstRange)
+            SystemClock.sleep(350)
+            doubleTapHold(secondary)
+            secondMove((secondary.first - 100f) to secondary.second)
+            await("continued range selection") {
+                val (a, b) = selectionRange()
+                a < firstRange.first && b == firstRange.second
+            }
+            val extended = selectionRange()
+            secondUp((secondary.first - 100f) to secondary.second)
+            inject(anchorDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to pad))
+            SystemClock.sleep(130)
+            check(selectionRange() == extended)
+            tap(pair('a').first, pair('a').second)
+            val initialText = "abcdefghijklmnop"
+            await("typing replaces highlighted range") {
+                text(normal) == initialText.replaceRange(extended.first, extended.second, "a")
+            }
+            report.appendLine(
+                "PASS double-tap hold selects and extends text; release preserves range"
+            )
+            setEditor("abcdefghij", 10)
+            val graceDown = SystemClock.uptimeMillis()
+            inject(graceDown, graceDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
+            SystemClock.sleep(900)
+            inject(graceDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to pad))
+            val recontact = SystemClock.uptimeMillis()
+            inject(recontact, recontact, MotionEvent.ACTION_DOWN, listOf(0 to secondary))
+            inject(
+                recontact,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_MOVE,
+                listOf(0 to secondLeft),
+            )
+            await("grace-period continuation") { caret() < 10 && text(normal) == "abcdefghij" }
+            inject(
+                recontact,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP,
+                listOf(0 to secondLeft),
+            )
+            SystemClock.sleep(130)
+            report.appendLine("PASS trackpad recontact within 80ms grace period")
+            setEditor("abcdefghijklmnopqrstuvwxyz".repeat(8), 0)
+            val edgeDown = SystemClock.uptimeMillis()
+            inject(edgeDown, edgeDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
+            SystemClock.sleep(900)
+            val edge = (both.right - 5f) to (pad.second - 100f)
+            inject(edgeDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to edge))
+            SystemClock.sleep(100)
+            val beforeEdge = caret()
+            SystemClock.sleep(650)
+            await("edge dwell continues cursor movement") { caret() > beforeEdge }
+            inject(edgeDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to edge))
+            val afterEdge = caret()
+            SystemClock.sleep(400)
+            check(caret() == afterEdge) { "Edge repeat continued after release" }
+            report.appendLine("PASS trackpad edge dwell advances cursor and release stops repeat")
 
             fun choosePopup(label: String) {
                 await("popup choice $label") {
@@ -630,7 +756,12 @@ class SwipeInstrumentation : Instrumentation() {
             choosePopup(arabic.name)
             SystemClock.sleep(500)
             val arBoard = waitForKeyboard()
-            val arLayout = layouts.build(arabic.layout, arBoard.width(), arBoard.height() / 4)
+            val arLayout =
+                layouts.build(
+                    arabic.layout,
+                    arBoard.width(),
+                    arBoard.height() / layouts.rowCount(arabic.layout),
+                )
             fun arPoint(code: Int): Pair<Float, Float> {
                 val key = arLayout.keys.first { it.spec.code == code }.geometry
                 return (arBoard.left + key.x + key.width / 2f) to

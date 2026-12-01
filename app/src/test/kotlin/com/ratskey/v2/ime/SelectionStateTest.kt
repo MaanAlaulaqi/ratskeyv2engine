@@ -67,4 +67,17 @@ class SelectionStateTest {
         assertFalse(state.update(7, 7))
         assertTrue(state.update(3, 3))
     }
+
+    @Test
+    fun trackpadRangeAcknowledgementsAreExpectedAndReplacementUsesRangeStart() {
+        val state = SelectionState()
+        state.reset(8, 8)
+        state.expectSelection(3, 8)
+        state.expectSelection(1, 8)
+        assertFalse(state.update(8, 8, 1, 8))
+        assertFalse(state.update(8, 8, 3, 8))
+        state.replaceText(2, false)
+        assertFalse(state.update(1, 8, 3, 3))
+        assertEquals(3, state.cursorEnd)
+    }
 }
