@@ -49,6 +49,7 @@ class EditorPolicyTest {
             assertTrue(policy.literal)
             assertFalse(policy.password)
             assertTrue(policy.address)
+            assertEquals(variation == InputType.TYPE_TEXT_VARIATION_URI, policy.webAddress)
             assertFalse(policy.suggestions)
             assertFalse(policy.learning)
         }

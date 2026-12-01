@@ -1225,12 +1225,14 @@ class SwipeInstrumentation : Instrumentation() {
                 await("address toolbar") { findCandidate("Copy") != null }
                 press('a'.code)
                 holdPeriod()
-                await("address .com shortcut") { text(normal) == "a.com" }
+                val isUrl = variation == android.text.InputType.TYPE_TEXT_VARIATION_URI
+                val expected = if (isUrl) "a.com" else "a."
+                await("appropriate address period hold") { text(normal) == expected }
                 press(46)
-                await("address regular period") { text(normal) == "a.com." }
-                screenshot("address-mode")
+                await("address regular period") { text(normal) == "$expected." }
+                if (isUrl) screenshot("address-mode")
             }
-            report.appendLine("PASS URI, email and web-email fields hold period for .com and tap for period")
+            report.appendLine("PASS URI alone uses .com hold; email and web-email preserve literal period")
             setField(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
             await("password toolbar") { findCandidate("Paste") != null && findCandidate("Copy") == null }
             press('a'.code)
@@ -1244,7 +1246,18 @@ class SwipeInstrumentation : Instrumentation() {
             await("normal toolbar") { findCandidate("☺ Emoji") != null }
             swipeCat()
             await("normal recognition restored") { text(normal) == "cat" && findCandidate("cat") != null }
-            report.appendLine("PASS ordinary text restores recognition and suggestions after password")
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(300)
+            val period = point(46)
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to period))
+            SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 200L)
+            val left = (period.first - 100f) to period.second
+            inject(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to left))
+            SystemClock.sleep(100)
+            inject(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to left))
+            await("ordinary punctuation wheel chooses comma") { text(normal) == "," }
+            report.appendLine("PASS ordinary text restores recognition, suggestions and punctuation wheel after password")
         } finally {
             runOnMainSync {
                 normal.setText("")

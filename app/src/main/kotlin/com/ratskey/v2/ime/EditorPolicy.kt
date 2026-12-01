@@ -11,6 +11,7 @@ data class EditorPolicy(
     val phone: Boolean,
     val address: Boolean = false,
     val suggestions: Boolean = !literal,
+    val webAddress: Boolean = false,
 ) {
     companion object {
         fun from(info: EditorInfo): EditorPolicy = from(info.inputType, info.imeOptions)
@@ -50,6 +51,7 @@ data class EditorPolicy(
                 type == InputType.TYPE_CLASS_PHONE,
                 address,
                 suggestions,
+                address && variation == InputType.TYPE_TEXT_VARIATION_URI,
             )
         }
     }

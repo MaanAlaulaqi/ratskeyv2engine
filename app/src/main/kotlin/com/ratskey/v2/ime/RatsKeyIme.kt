@@ -267,7 +267,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         keyboard.theme = themes.active()
         root.background = ThemeSurface(keyboard.theme.deck, keyboard.theme.deckFill)
         refreshTypography()
-        keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:${editorPolicy.address}:$symbols")
+        keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:${editorPolicy.webAddress}:$symbols")
         keyboard.refreshShiftIndicator()
         session.setGeometry(keyboard.recognitionGeometry)
         keyboard.post {
@@ -395,7 +395,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onLongPress(key: PositionedKey, capital: Boolean): Boolean {
         return when (key.spec.code) {
             46 -> {
-                if (editorPolicy.address) {
+                if (editorPolicy.webAddress) {
                     session.explicitText(".com")
                     true
                 } else false
@@ -435,7 +435,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun secondaryHint(key: PositionedKey, capital: Boolean): String? =
-        if (key.spec.code == 46 && editorPolicy.address) ".com"
+        if (key.spec.code == 46 && editorPolicy.webAddress) ".com"
         else alternateChoices(key).firstOrNull()?.let {
             KeyAlternates.label(KeyAlternates.output(it, capital))
         }
