@@ -31,9 +31,13 @@ class ThemeManagerActivity : Activity() {
     private var controlGroup = 0
     private var finger = 0
     private var newDraft = false
+    private var beforeRandomize: KeyboardTheme? = null
+    private var rollCount = 0
+    private val lockedCategories = linkedSetOf<AppearanceCategory>()
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
     private val fonts by lazy { FontRepository(this) }
-    private val groupTitles = listOf("Colors", "Fonts", "Keys", "Trails", "Density")
+    private val groupTitles = listOf("Colors", "Fonts", "Keys", "Trails", "Density", "Randomize")
+    private val randomizeGroup = groupTitles.lastIndex
     private val previewTabs = mutableListOf<Button>()
     // Application chrome stays coherent independently of the draft/active keyboard colors.
     private val chrome by lazy { NativeUiTokens.from(NativeUiTokens.nearBlackTheme()) }
@@ -146,6 +150,10 @@ class ThemeManagerActivity : Activity() {
             finger = (state?.getInt("finger") ?: 0).coerceIn(0, 1)
             mode = (state?.getInt("mode") ?: 0).coerceIn(0, 3)
             role = (state?.getInt("role") ?: 0).coerceIn(0, roles.lastIndex)
+            beforeRandomize = state?.getString("beforeRandomize")?.let { runCatching { store.decode(it) }.getOrNull() }
+            rollCount = state?.getInt("rollCount") ?: 0
+            val savedLocks = state?.getStringArrayList("randomizeLocks").orEmpty()
+            lockedCategories.addAll(AppearanceCategory.entries.filter { it.name in savedLocks })
             renderEditor()
         } else renderLibrary()
     }
@@ -159,6 +167,9 @@ class ThemeManagerActivity : Activity() {
         outState.putInt("finger", finger)
         outState.putInt("mode", mode)
         outState.putInt("role", role)
+        beforeRandomize?.let { outState.putString("beforeRandomize", store.encode(it)) }
+        outState.putInt("rollCount", rollCount)
+        outState.putStringArrayList("randomizeLocks", ArrayList(lockedCategories.map { it.name }))
     }
 
     private fun section(label: String) {
@@ -177,12 +188,14 @@ class ThemeManagerActivity : Activity() {
         draft = null
         baseline = null
         newDraft = false
+        resetRandomizeState()
         keyboard = null
         sample = null
         frame()
         header("Theme profiles", "Choose a preset, or build a personal keyboard palette.")
         scrollBody()
         body.addView(action("+ Create custom profile") { duplicate(store.active(), true) })
+        body.addView(action("Randomize appearance") { quickRandomize() })
         section("Custom profiles")
         val custom = store.profiles().filter { store.isCustom(it.name) }
         if (custom.isEmpty())
@@ -298,6 +311,7 @@ class ThemeManagerActivity : Activity() {
     }
 
     private fun edit(theme: KeyboardTheme, isNew: Boolean = false) {
+        resetRandomizeState()
         draft = theme
         newDraft = isNew
         baseline = if (isNew) theme else store.original(theme.name) ?: theme
@@ -444,7 +458,7 @@ class ThemeManagerActivity : Activity() {
                     button.background = controlSurface(controlGroup == i)
                     button.setTextColor(if (controlGroup == i) chrome.selectedText else chrome.primaryText)
                 }
-                if (controlGroup in 1..3) mode = 0
+                if (controlGroup in 1..3 || controlGroup == randomizeGroup) mode = 0
                 if (controlGroup == 4) mode = 1
                 showPreview()
                 renderControls()
@@ -455,6 +469,11 @@ class ThemeManagerActivity : Activity() {
             }, LinearLayout.LayoutParams(-2, rowHeight))
         }
         root.addView(groupScroll)
+        // The quick-randomize entry and restored drafts land directly on their selected tab.
+        groupScroll.post {
+            val selected = groups.getChildAt(controlGroup)
+            if (selected != null) groupScroll.smoothScrollTo(selected.left, 0)
+        }
         if (scrollAll) {
             body = column()
             root.addView(body, LinearLayout.LayoutParams(-1, -2))
@@ -477,7 +496,7 @@ class ThemeManagerActivity : Activity() {
             button.background = controlSurface(i == mode)
             button.setTextColor(if (i == mode) chrome.selectedText else chrome.primaryText)
         }
-        keyboard?.setTrailPreviewEnabled(mode == 0 && controlGroup == 3)
+        keyboard?.setTrailPreviewEnabled(mode == 0 && (controlGroup == 3 || controlGroup == randomizeGroup))
         keyboard?.visibility = if (mode == 0) View.VISIBLE else View.GONE
         sample?.visibility = if (mode == 0) View.GONE else View.VISIBLE
         sample?.mode = mode
@@ -498,6 +517,7 @@ class ThemeManagerActivity : Activity() {
             2 -> { renderKeys(); return }
             3 -> { renderTrails(); return }
             4 -> { renderDensity(); return }
+            randomizeGroup -> { renderRandomize(); return }
         }
         body.addView(
             action("Apply palette preset ›") {
@@ -553,6 +573,108 @@ class ThemeManagerActivity : Activity() {
                 if (i < 3) renderFill()
             }
         }
+    }
+
+    private fun resetRandomizeState() {
+        beforeRandomize = null
+        rollCount = 0
+        lockedCategories.clear()
+    }
+
+    private fun uniqueName(base: String): String {
+        val names = store.profiles().map { it.name.lowercase() }.toSet()
+        var candidate = base
+        var suffix = 2
+        while (candidate.lowercase() in names) candidate = "$base ${suffix++}"
+        return candidate
+    }
+
+    private fun quickRandomize() {
+        val source = store.active()
+        val original = source.copy(name = uniqueName("${source.name} random"))
+        resetRandomizeState()
+        newDraft = true
+        baseline = original
+        draft = original
+        role = 0
+        finger = 0
+        mode = 0
+        controlGroup = randomizeGroup
+        rollRandomize()
+        renderEditor()
+    }
+
+    private fun rollRandomize() {
+        val current = draft ?: return
+        if (lockedCategories.size == AppearanceCategory.entries.size) return
+        beforeRandomize = current
+        draft = AppearanceRandomizer.randomize(current, lockedCategories.toSet())
+        rollCount++
+    }
+
+    private fun saveAsNew() {
+        val current = draft ?: return
+        val proposed = if (newDraft) current.name else uniqueName("${current.name} custom")
+        nameDialog("Save as new profile", proposed) { name ->
+            require(name.isNotBlank() && store.profiles().none { it.name.equals(name, true) })
+            store.duplicate(baseline ?: current, name, activate = false)
+            store.save(current.copy(name = name), activate = false)
+            renderLibrary()
+        }
+    }
+
+    private fun renderRandomize() {
+        section("Randomized appearance")
+        body.addView(text("Try combinations without changing your saved profile. Locked categories stay unchanged when you reroll.", 14f))
+        val status = when {
+            beforeRandomize != null -> "Randomized preview · $rollCount"
+            rollCount > 0 -> "Previous preview restored"
+            else -> "Ready to randomize"
+        }
+        body.addView(text(status, 15f).apply {
+            if (android.os.Build.VERSION.SDK_INT >= 19)
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        })
+        val actions = row()
+        val reroll = action(if (rollCount > 0) "Reroll" else "Randomize preview") {
+            rollRandomize()
+            mode = 0
+            refreshPreview()
+            showPreview()
+            renderControls()
+        }.apply { isEnabled = lockedCategories.size != AppearanceCategory.entries.size }
+        actions.addView(reroll, LinearLayout.LayoutParams(0, -2, 1.5f))
+        actions.addView(action("Undo") {
+            val prior = beforeRandomize ?: return@action
+            draft = prior
+            beforeRandomize = null
+            refreshPreview()
+            showPreview()
+            renderControls()
+        }.apply { isEnabled = beforeRandomize != null }, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(actions)
+        section("Category locks")
+        val labels = mapOf(
+            AppearanceCategory.COLORS to "Lock colors",
+            AppearanceCategory.FONTS to "Lock fonts & typography",
+            AppearanceCategory.KEYS to "Lock keys",
+            AppearanceCategory.TRAILS to "Lock trails",
+            AppearanceCategory.DENSITY to "Lock density",
+        )
+        AppearanceCategory.entries.forEach { category ->
+            body.addView(CheckBox(this).apply {
+                text = labels.getValue(category)
+                setTextColor(chrome.primaryText)
+                buttonTintList = ColorStateList.valueOf(chrome.highlightText)
+                minHeight = dp(48)
+                isChecked = category in lockedCategories
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) lockedCategories.add(category) else lockedCategories.remove(category)
+                    reroll.isEnabled = lockedCategories.size != AppearanceCategory.entries.size
+                }
+            })
+        }
+        body.addView(action("Save as new") { saveAsNew() })
     }
 
     private fun saveDraft(activate: Boolean) {

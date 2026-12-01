@@ -20,6 +20,7 @@ internal object PersonalizationEditorAudit {
         val suffix = SystemClock.uptimeMillis()
         val cancelled = "PN04 discard $suffix"
         val saved = "PN04 save $suffix"
+        val randomized = "PN05 random $suffix"
         val manager = instrumentation.startActivitySync(
             Intent(instrumentation.targetContext, ThemeManagerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -88,9 +89,76 @@ internal object PersonalizationEditorAudit {
             check(store.active() == active)
             check(store.profiles().filterNot { it.name == saved } == before)
             report.appendLine("PASS explicit inactive Save persists Arabic and typewriter fonts, key visuals, independent finger styles and density; original profile is untouched")
+            store.delete(saved)
+            assertUnchanged()
+
+            // Library Randomize starts a preview only. Undo gets back to the active copy
+            // so the locked values can be checked against a known, persisted baseline.
+            fun beginRandomizedDraft() {
+                ui.click("Randomize appearance", scroll = "ScrollView")
+                ui.requireControl("Randomized preview · 1")
+                assertUnchanged()
+                ui.requireControl("Undo") { it.isEnabled }
+                ui.click("Undo", scroll = "ScrollView")
+                ui.requireControl("Previous preview restored")
+                ui.requireControl("Undo") { !it.isEnabled }
+                ui.click("Lock fonts & typography", scroll = "ScrollView")
+                ui.click("Lock keys", scroll = "ScrollView")
+                ui.requireControl("Lock fonts & typography") { it.isCheckable && it.isChecked }
+                ui.requireControl("Lock keys") { it.isCheckable && it.isChecked }
+            }
+
+            fun reroll(number: Int) {
+                ui.click("Reroll", scroll = "ScrollView")
+                ui.requireControl("Randomized preview · $number")
+                ui.requireControl("Undo") { it.isEnabled }
+                ui.requireControl("Lock fonts & typography") { it.isChecked }
+                ui.requireControl("Lock keys") { it.isChecked }
+                assertUnchanged()
+            }
+
+            beginRandomizedDraft()
+            reroll(2)
+            // Compare visible preview controls before and after undoing a subsequent roll.
+            ui.click("Colors", scroll = "HorizontalScrollView")
+            val previewColor = ui.controlText("Base color", prefix = true)
+            ui.click("Randomize", scroll = "HorizontalScrollView")
+            reroll(3)
+            ui.click("Undo", scroll = "ScrollView")
+            ui.requireControl("Previous preview restored")
+            ui.requireControl("Undo") { !it.isEnabled }
+            ui.click("Colors", scroll = "HorizontalScrollView")
+            check(ui.controlText("Base color", prefix = true) == previewColor) {
+                "Undo did not restore the previous preview color"
+            }
+            assertUnchanged()
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.click("Discard")
+            ui.await("random draft discarded") { ui.visibleName("+ Create custom profile") }
+            assertUnchanged()
+            report.appendLine("PASS random preview reroll, locks, undo and discard leave active and persisted profiles unchanged")
+
+            beginRandomizedDraft()
+            reroll(2)
+            ui.click("Save as new", scroll = "ScrollView")
+            ui.requireControl("Save as new profile")
+            ui.setText(randomized)
+            assertUnchanged()
+            ui.click("Save")
+            ui.await("randomized profile saved") { ui.visibleName("+ Create custom profile") }
+            val randomProfile = store.profiles().single { it.name == randomized }
+            check(store.original(randomized) == active.copy(name = randomized))
+            check(randomProfile.appearance.keyFont == active.appearance.keyFont)
+            check(randomProfile.appearance.candidateFont == active.appearance.candidateFont)
+            check(randomProfile.appearance.typography == active.appearance.typography)
+            check(randomProfile.appearance.keys == active.appearance.keys)
+            check(store.active() == active)
+            check(store.profiles().filterNot { it.name == randomized } == before)
+            report.appendLine("PASS randomized Save as new persists an inactive profile and preserves locked key visuals and typography")
         } finally {
             store.delete(cancelled)
             store.delete(saved)
+            store.delete(randomized)
             if (store.active() != active) store.select(active.name)
             instrumentation.runOnMainSync { manager.finish() }
             instrumentation.waitForIdleSync()
@@ -106,7 +174,7 @@ internal object PersonalizationEditorAudit {
             for (i in 0 until root.childCount) root.getChild(i)?.let { yieldAll(walk(it)) }
         }
 
-        private fun nodes() = automation.windows.asSequence()
+        private fun nodes() = automation.windows.sortedByDescending { it.layer }.asSequence()
             .mapNotNull { it.root }
             .filter { it.packageName?.toString() == instrumentation.targetContext.packageName }
             .flatMap { walk(it) }
@@ -161,6 +229,36 @@ internal object PersonalizationEditorAudit {
                 SystemClock.sleep(200)
                 false
             }
+        }
+
+        fun requireControl(
+            label: String,
+            prefix: Boolean = false,
+            condition: (AccessibilityNodeInfo) -> Boolean = { true },
+        ): AccessibilityNodeInfo {
+            var found: AccessibilityNodeInfo? = null
+            var forward = true
+            await("control $label") {
+                found = nodes().firstOrNull { node ->
+                    labels(node).any {
+                        if (prefix) it.startsWith(label, ignoreCase = true)
+                        else it.equals(label, ignoreCase = true)
+                    } && condition(node)
+                }
+                if (found != null) return@await true
+                if (!scrollNodes("ScrollView", forward)) {
+                    forward = !forward
+                    scrollNodes("ScrollView", forward)
+                }
+                SystemClock.sleep(200)
+                false
+            }
+            return checkNotNull(found)
+        }
+
+        fun controlText(label: String, prefix: Boolean = false): String {
+            val node = requireControl(label, prefix)
+            return checkNotNull(node.text?.toString() ?: node.contentDescription?.toString())
         }
 
         fun setText(value: String) {
