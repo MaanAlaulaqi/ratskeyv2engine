@@ -25,6 +25,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var languageLiveOnly = false
     private var toolbarAuditOnly = false
     private var fieldAuditOnly = false
+    private var pickerAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -32,6 +33,7 @@ class SwipeInstrumentation : Instrumentation() {
         languageLiveOnly = arguments?.getString("languageLiveOnly") == "true"
         toolbarAuditOnly = arguments?.getString("toolbarAuditOnly") == "true"
         fieldAuditOnly = arguments?.getString("fieldAuditOnly") == "true"
+        pickerAuditOnly = arguments?.getString("pickerAuditOnly") == "true"
         start()
     }
 
@@ -56,7 +58,7 @@ class SwipeInstrumentation : Instrumentation() {
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
-            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly) {
+            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly || pickerAuditOnly) {
                 val activity =
                     startActivitySync(
                         Intent(targetContext, SetupActivity::class.java)
@@ -65,7 +67,9 @@ class SwipeInstrumentation : Instrumentation() {
                         as SetupActivity
                 val normal = activity.findViewById<EditText>(android.R.id.input)
                 focus(activity, normal)
-                if (fieldAuditOnly) {
+                if (pickerAuditOnly) {
+                    runPickerAudit(normal)
+                } else if (fieldAuditOnly) {
                     runFieldAudit(activity, normal)
                 } else if (toolbarAuditOnly) {
                     runToolbarAudit(normal)
@@ -1154,6 +1158,83 @@ class SwipeInstrumentation : Instrumentation() {
                     putString("stream", "\n$report\nFAIL: ${error.stackTraceToString()}")
                 },
             )
+        }
+    }
+
+    private fun runPickerAudit(normal: EditText) {
+        val preferences = targetContext.getSharedPreferences("emotes", 0)
+        val old = preferences.getStringSet("custom", emptySet()).orEmpty().toSet()
+        val samples = (0..170).map { "Scroll test %03d".format(it) }.toSet()
+        preferences.edit().putStringSet("custom", samples).commit()
+        fun click(label: String) {
+            await("picker control $label") {
+                findCandidate(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+        }
+        fun grid(): AccessibilityNodeInfo? {
+            fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                if (node.className?.toString() == "android.widget.GridView") return node
+                for (i in 0 until node.childCount) node.getChild(i)?.let { find(it)?.let { return it } }
+                return null
+            }
+            return uiAutomation.windows.mapNotNull { it.root }.firstNotNullOfOrNull(::find)
+        }
+        fun visibleText(): List<String> {
+            val g = grid() ?: return emptyList()
+            return (0 until g.childCount).mapNotNull { g.getChild(it)?.text?.toString() }
+        }
+        fun beyondFirstBatch(label: String, later: Set<String>) {
+            await("$label grid loads") { grid()?.childCount ?: 0 > 0 }
+            check(findCandidate("‹") == null && findCandidate("›") == null)
+            repeat(35) {
+                if (visibleText().any { it in later }) return
+                val g = grid() ?: error("Missing $label grid")
+                g.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                SystemClock.sleep(420)
+            }
+            error("$label never reached later results; visible: ${visibleText()}")
+        }
+        try {
+            click("☺ Emoji")
+            await("emoji catalog") { pickerHas("grinning face") }
+            val catalog = com.ratskey.v2.data.SymbolCatalog(targetContext)
+            catalog.use {
+                val later = it.emojiPage("", null, 144, 144).map { entry -> entry.text }.toSet()
+                beyondFirstBatch("Emoji", later)
+                report.appendLine("PASS continuously scrolls Emoji beyond 144 entries")
+                screenshot("emoji-continuous")
+                click("Unicode")
+                await("Unicode Math") { findCandidate("Math") != null }
+                val math = it.unicodePage("", "block:Mathematical Operators", 144, 144)
+                beyondFirstBatch("Unicode", math.map { entry -> entry.text }.toSet())
+                report.appendLine("PASS continuously scrolls Unicode beyond 144 entries")
+                screenshot("unicode-continuous")
+                click("All")
+                await("Unicode filter resets to first entries") {
+                    val first = it.unicodePage("", "all", 0, 20).map { entry -> entry.text }.toSet()
+                    visibleText().any { text -> text in first }
+                }
+                report.appendLine("PASS Unicode filter resets the continuous grid")
+            }
+            click("Emotes")
+            beyondFirstBatch("Emotes", samples.filter { it >= "Scroll test 145" }.toSet())
+            report.appendLine("PASS continuously scrolls Emotes beyond 144 entries")
+            screenshot("emotes-continuous")
+            check(text(normal).isEmpty())
+            report.appendLine("PASS browsing and switching picker tabs never inserts text")
+            val g = grid() ?: error("Missing emote grid")
+            val later = (0 until g.childCount).mapNotNull { g.getChild(it) }
+                .first { it.text?.toString()?.let { value -> value.startsWith("Scroll test ") && value >= "Scroll test 145" } == true }
+            val value = later.text.toString()
+            val bounds = Rect()
+            later.getBoundsInScreen(bounds)
+            tap(bounds.exactCenterX(), bounds.exactCenterY())
+            await("later emote inserts") { text(normal) == value }
+            click("×")
+            waitForKeyboard()
+            report.appendLine("PASS entry beyond original page inserts into host editor")
+        } finally {
+            preferences.edit().putStringSet("custom", old).commit()
         }
     }
 
