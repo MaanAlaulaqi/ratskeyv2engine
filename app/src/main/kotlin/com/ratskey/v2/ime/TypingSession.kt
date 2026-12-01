@@ -72,7 +72,7 @@ class TypingSession(
         this.language = language
         editorOptions = info.imeOptions
         observer.autoCapitalize(
-            !policy.literal && autoCap && language.capitalization && info.initialSelStart == 0
+            policy.automaticFormatting && autoCap && language.capitalization && info.initialSelStart == 0
         )
     }
 
@@ -180,7 +180,7 @@ class TypingSession(
                         composing = choices.first().word
                         composeText(composing)
                         swipeComplete = true
-                        pendingSpace = true
+                        pendingSpace = !policy.address
                         traces.clear()
                         currentCandidates = choices
                         observer.candidates(choices, null)
@@ -299,7 +299,7 @@ class TypingSession(
             val geo = geometry
             val input = traces.toList()
             if (
-                policy.suggestions &&
+                policy.typedCorrection &&
                     !swipeComplete &&
                     geo != null &&
                     input.isNotEmpty() &&
@@ -363,6 +363,10 @@ class TypingSession(
     }
 
     private fun commitDelimiter(value: String) {
+        if (!policy.automaticFormatting) {
+            commitText(value)
+            return
+        }
         val editor = connection() ?: return
         val previous = editor.getTextBeforeCursor(2, 0)?.toString().orEmpty()
         if (
@@ -421,13 +425,23 @@ class TypingSession(
         }
     }
 
+    /** URL suffixes are literal, even after a composing swipe word. */
+    fun appendDomainSuffix(value: String) {
+        run {
+            if (!policy.webAddress || value !in DomainSuffixes.values) return@run
+            reconcileComposition()
+            finishWord()
+            commitText(value)
+        }
+    }
+
     fun punctuation(value: Char) {
         reconcileComposition()
         insert(value.toString(), null)
     }
 
     fun deleteWord(bothSides: Boolean) {
-        if (policy.literal) return
+        if (!policy.editingGestures) return
         val editor = connection() ?: return
         finishWord()
         if (!editor.getSelectedText(0).isNullOrEmpty()) {

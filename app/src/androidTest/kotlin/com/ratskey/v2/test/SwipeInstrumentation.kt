@@ -1286,34 +1286,90 @@ class SwipeInstrumentation : Instrumentation() {
             SystemClock.sleep(25)
             inject(time, time + 130, MotionEvent.ACTION_UP, listOf(0 to t))
         }
+        fun setText(value: String) {
+            runOnMainSync {
+                normal.setText(value)
+                normal.setSelection(value.length)
+            }
+            SystemClock.sleep(250)
+        }
+        fun flick(code: Int, hold: Boolean = false) {
+            val from = point(code)
+            val to = (from.first - 150f) to from.second
+            val down = SystemClock.uptimeMillis()
+            inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to from))
+            SystemClock.sleep(if (hold) 650L else 25L)
+            inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to to))
+            SystemClock.sleep(35)
+            inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to to))
+        }
+        fun popupOption(label: String): AccessibilityNodeInfo? =
+            uiAutomation.windows.asSequence().mapNotNull { it.root }
+                .flatMap { it.findAccessibilityNodeInfosByText(label).asSequence() }
+                .firstOrNull { it.text?.toString() == label && it.isClickable }
+        fun chooseDomain(suffix: String) {
+            holdPeriod()
+            await("domain list") {
+                listOf(".com", ".org", ".net", ".co.uk", ".dev", ".io").all { popupOption(it) != null }
+            }
+            screenshot("domain-picker")
+            await("choose domain $suffix") {
+                popupOption(suffix)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+        }
         try {
             setField(android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
             await("recognition ready in no-suggestions field") { findCandidate("☺ Emoji") != null }
             swipeCat()
             await("no-suggestions field recognizes cat") { text(normal) == "cat" }
-            check(findCandidate("cat") == null)
-            check(findCandidate("Copy") != null)
-            report.appendLine("PASS no-suggestions text retains two-finger recognition without candidates")
+            await("no-suggestions swipe alternatives") { findCandidate("cat") != null }
+            report.appendLine("PASS no-suggestions text retains two-finger recognition and swipe alternatives")
             runOnMainSync { normal.setText("") }
             SystemClock.sleep(250)
             for (c in "teh ") press(c.code)
             await("no-suggestions field does not correct taps") { text(normal) == "teh " }
-            report.appendLine("PASS no-suggestions manual typing does not autocorrect")
+            check(findCandidate("Copy") != null)
+            report.appendLine("PASS no-suggestions manual typing does not autocorrect or show typed candidates")
+            setText("keep cat")
+            flick(-5)
+            await("no-suggestions swiping backspace") { text(normal) == "keep " }
+            setText("")
+            flick(46, hold = true)
+            await("no-suggestions punctuation wheel") { text(normal) == "," }
+            report.appendLine("PASS no-suggestions field retains word-delete and punctuation gestures")
             for (variation in listOf(android.text.InputType.TYPE_TEXT_VARIATION_URI,
+                android.text.InputType.TYPE_TEXT_VARIATION_URI or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
                 android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
                 android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)) {
                 setField(variation)
-                await("address toolbar") { findCandidate("Copy") != null }
-                press('a'.code)
-                holdPeriod()
-                val isUrl = variation == android.text.InputType.TYPE_TEXT_VARIATION_URI
-                val expected = if (isUrl) "a.com" else "a."
-                await("appropriate address period hold") { text(normal) == expected }
-                press(46)
-                await("address regular period") { text(normal) == "$expected." }
-                if (isUrl) screenshot("address-mode")
+                await("address toolbar and dictionary ready") { findCandidate("Copy") != null }
+                swipeCat()
+                await("address swipe recognizes cat") { text(normal) == "cat" }
+                setText("keep cat")
+                flick(-5)
+                await("address word-delete") { text(normal) == "keep " }
+                setText("")
+                if (variation and android.text.InputType.TYPE_MASK_VARIATION == android.text.InputType.TYPE_TEXT_VARIATION_URI) {
+                    swipeCat()
+                    await("URL swipe before suffix") { text(normal) == "cat" }
+                    chooseDomain(".co.uk")
+                    await("domain attaches to recognized word without space") { text(normal) == "cat.co.uk" }
+                    setText("example")
+                    chooseDomain(".dev")
+                    await("alternate domain inserts") { text(normal) == "example.dev" }
+                    press(46)
+                    await("URL tap period") { text(normal) == "example.dev." }
+                } else {
+                    flick(46, hold = true)
+                    await("email punctuation wheel") { text(normal) == "," }
+                    check(popupOption(".com") == null)
+                    setText("")
+                    for (c in "teh ") press(c.code)
+                    await("email manual typing is not corrected") { text(normal) == "teh " }
+                }
             }
-            report.appendLine("PASS URI alone uses .com hold; email and web-email preserve literal period")
+            report.appendLine("PASS URI, email and web-email retain swipes and word-delete; email uses punctuation wheel")
+            report.appendLine("PASS URL domain chooser lists common endings and appends selected suffix without spacing")
             setField(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
             await("password toolbar") { findCandidate("Paste") != null && findCandidate("Copy") == null }
             press('a'.code)
@@ -1322,7 +1378,11 @@ class SwipeInstrumentation : Instrumentation() {
             press(32)
             press(32)
             await("password spaces remain literal") { text(normal) == "a.  " }
-            report.appendLine("PASS true password remains literal, no .com shortcut or copy")
+            setText("abcd")
+            flick(-5)
+            await("password only deletes a character") { text(normal) == "abc" }
+            check(popupOption(".com") == null)
+            report.appendLine("PASS true password remains literal, no word-delete, domain shortcut or copy")
             setField(android.text.InputType.TYPE_TEXT_VARIATION_NORMAL)
             await("normal toolbar") { findCandidate("☺ Emoji") != null }
             swipeCat()

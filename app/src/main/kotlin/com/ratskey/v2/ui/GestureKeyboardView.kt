@@ -473,7 +473,12 @@ class GestureKeyboardView(
         val hold = Runnable {
             if (active[id] !== pointer || active.size != 1) return@Runnable
             if (key.spec.code == 46 && events.editingGesturesEnabled()) {
-                pointer.punctuationPreview = true
+                // The field may override the hold (e.g. URL domain picker), while a
+                // quick directional period gesture still works in every non-password field.
+                if (events.onLongPress(key, capital)) {
+                    pointer.consumed = true
+                    session.discard(id)
+                } else pointer.punctuationPreview = true
                 events.onFeedback(FeedbackEvent.HOLD)
             } else if (key.spec.code == -5 && events.editingGesturesEnabled()) {
                 pointer.consumed = true

@@ -357,7 +357,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
     }
 
-    override fun editingGesturesEnabled() = !editorPolicy.literal && symbols == 0
+    override fun editingGesturesEnabled() = editorPolicy.editingGestures
 
     override fun punctuationLabel(value: Char): Char =
         if (language.code == "ar")
@@ -396,7 +396,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         return when (key.spec.code) {
             46 -> {
                 if (editorPolicy.webAddress) {
-                    session.explicitText(".com")
+                    alternateMenu(key, DomainSuffixes.values, capital = false, domains = true)
                     true
                 } else false
             }
@@ -440,11 +440,19 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             KeyAlternates.label(KeyAlternates.output(it, capital))
         }
 
-    private fun alternateMenu(key: PositionedKey, values: List<String>, capital: Boolean) {
+    private fun alternateMenu(
+        key: PositionedKey,
+        values: List<String>,
+        capital: Boolean,
+        domains: Boolean = false,
+    ) {
         if (!keyboard.isAttachedToWindow) return
         dismissPopup()
-        val columns = minOf(5, values.size)
+        val columns = minOf(if (domains) 3 else 5, values.size)
         val cell = dp(52)
+        val cellWidth =
+            if (domains) minOf(dp(96), (resources.displayMetrics.widthPixels - dp(8)) / columns)
+            else cell
         val grid =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -452,7 +460,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 setBackgroundColor(keyboard.theme.deck)
             }
         val window =
-            PopupWindow(grid, cell * columns + dp(8), -2, false).apply {
+            PopupWindow(grid, cellWidth * columns + dp(8), -2, false).apply {
                 setBackgroundDrawable(android.graphics.drawable.ColorDrawable(keyboard.theme.deck))
                 isOutsideTouchable = true
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
@@ -465,20 +473,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     chip(KeyAlternates.label(output)) {
                         window.dismiss()
                         feedback.emit(FeedbackEvent.KEY)
-                        session.insertAlternate(output)
+                        if (domains) session.appendDomainSuffix(output) else session.insertAlternate(output)
                         if (shift.mode == ShiftMode.ONCE) {
                             shift.consume()
                             keyboard.refreshShiftIndicator()
                         }
                     }
                 button.isSoundEffectsEnabled = false
-                row.addView(button, LinearLayout.LayoutParams(cell, cell))
+                row.addView(button, LinearLayout.LayoutParams(cellWidth, cell))
             }
             grid.addView(row)
         }
         popup = window
         val location = IntArray(2).also(keyboard::getLocationOnScreen)
-        val popupWidth = cell * columns + dp(8)
+        val popupWidth = cellWidth * columns + dp(8)
         val x =
             (location[0] + key.geometry.x + key.geometry.width / 2 - popupWidth / 2).coerceIn(
                 0,
@@ -488,7 +496,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun autoCapitalize(enabled: Boolean) {
-        shift.autoCapitalize(enabled && !editorPolicy.literal)
+        shift.autoCapitalize(enabled && editorPolicy.automaticFormatting)
         if (::keyboard.isInitialized) keyboard.refreshShiftIndicator()
     }
 
@@ -562,7 +570,10 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!::displayBar.isInitialized) return
         val mode: KeyboardDisplayBar.Mode
         val items: List<KeyboardDisplayBar.Item>
-        if (editorPolicy.suggestions && (candidateState.isNotEmpty() || typedToSave != null)) {
+        // Swipe alternatives are part of direct gesture input, even in a field that
+        // disables ordinary typed-word suggestions. TypingSession suppresses those
+        // corrections and learning separately.
+        if (!editorPolicy.literal && (candidateState.isNotEmpty() || typedToSave != null)) {
             mode = KeyboardDisplayBar.Mode.CANDIDATES
             items = buildList {
                 candidateState.forEach { candidate ->
