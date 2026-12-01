@@ -7,7 +7,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import com.ratskey.engine.WordCandidate
@@ -18,6 +17,8 @@ import com.ratskey.v2.layout.Language
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
 import com.ratskey.v2.ui.GestureKeyboardView
+import com.ratskey.v2.ui.KeyboardDisplayBar
+import com.ratskey.v2.ui.KeyboardTypography
 import com.ratskey.v2.ui.SetupActivity
 import com.ratskey.v2.ui.SymbolPicker
 import com.ratskey.v2.ui.ThemeSurface
@@ -26,13 +27,12 @@ import com.ratskey.v2.ui.TouchBatch
 class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSession.Observer {
     private lateinit var layouts: LayoutRepository
     private lateinit var selection: KeyboardSelection
-    private lateinit var menuButton: Button
     private lateinit var recognitionCache: RecognitionCache
     private lateinit var session: TypingSession
     private lateinit var language: Language
     private lateinit var keyboard: GestureKeyboardView
     private lateinit var root: LinearLayout
-    private lateinit var strip: LinearLayout
+    private lateinit var displayBar: KeyboardDisplayBar
     private var popup: PopupWindow? = null
     private var picker: SymbolPicker? = null
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
@@ -41,19 +41,23 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private val feedbackListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "key_sound" || key == "key_vibration") refreshFeedback()
+            if (KeyboardTypography.isPreference(key) && ::keyboard.isInitialized) {
+                keyboard.post {
+                    refreshTypography()
+                    renderStrip()
+                }
+            }
             if (
-                (key == "language" || key == "layout") &&
+                KeyboardSelection.isSelectionPreference(key) &&
                     ::keyboard.isInitialized &&
                     isInputViewShown
             )
                 keyboard.post { applySelection() }
         }
     private var layoutOverride = "default"
-    private var shift = 0 // off, single, locked
-    private var autoShift = false
+    private val shift = ShiftState()
     private var symbols = 0
     private var editorPolicy = EditorPolicy(true, false, false, false, false)
-    private var lastShift = 0L
     private var candidateState = emptyList<WordCandidate>()
     private var typedToSave: String? = null
 
@@ -99,33 +103,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.rgb(22, 27, 36))
             }
-        strip =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-        val toolbar =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-            }
-        toolbar.addView(
-            HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(strip, LinearLayout.LayoutParams(-2, -1))
-            },
-            LinearLayout.LayoutParams(0, -1, 1f),
-        )
-        root.addView(toolbar, LinearLayout.LayoutParams(-1, dp(56)))
         keyboard = GestureKeyboardView(this, layouts, this)
-        menuButton =
-            chip("☰") { showToolsMenu() }
-                .apply {
-                    contentDescription = "Keyboard menu"
-                    textSize = 23f
-                }
-        toolbar.addView(menuButton, LinearLayout.LayoutParams(dp(52), -1))
+        displayBar = KeyboardDisplayBar(this) { showToolsMenu() }
+        root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(48)))
         root.addView(keyboard, LinearLayout.LayoutParams(-1, -2))
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { view, insets ->
@@ -169,8 +149,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         editorPolicy = nextPolicy
         if (!resumed) {
             symbols = 0
-            shift = 0
-            autoShift = false
+            shift.reset()
             dismissPopup()
             closePicker()
             if (::keyboard.isInitialized) keyboard.resetTouches()
@@ -287,11 +266,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         keyboard.theme = themes.active()
         root.background = ThemeSurface(keyboard.theme.deck, keyboard.theme.deckFill)
-        if (::menuButton.isInitialized) {
-            menuButton.background = toolbarSurface()
-            menuButton.setTextColor(keyboard.theme.text)
-        }
+        refreshTypography()
         keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:$symbols")
+        keyboard.refreshShiftIndicator()
         session.setGeometry(keyboard.recognitionGeometry)
         keyboard.post {
             if (::keyboard.isInitialized) session.setGeometry(keyboard.recognitionGeometry)
@@ -309,7 +286,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     override fun onFeedback(event: FeedbackEvent) = feedback.emit(event)
 
-    override fun capital() = shift > 0
+    override fun capital() = shift.capital
+
+    override fun shiftMode() = shift.mode
 
     private fun normalDictionaryField() =
         !editorPolicy.literal && symbols == 0 && !editorPolicy.numeric && !editorPolicy.phone
@@ -337,17 +316,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onModifier(code: Int) {
         when (code) {
             -1 -> {
-                val now = android.os.SystemClock.uptimeMillis()
-                shift =
-                    when {
-                        shift == 2 -> 0
-                        shift == 1 && now - lastShift < 350 && !autoShift -> 2
-                        shift == 1 -> 0
-                        else -> 1
-                    }
-                autoShift = false
-                lastShift = now
-                keyboard.invalidate()
+                shift.tap(android.os.SystemClock.uptimeMillis())
+                keyboard.refreshShiftIndicator()
             }
             -2 -> {
                 symbols = if (symbols == 0) 1 else 0
@@ -374,16 +344,14 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                         onModifier(tap.key.spec.code)
                         false
                     }
-                    -200 -> false
                     else -> true
                 }
             }
         if (filtered.isNotEmpty() || batch.traces.isNotEmpty()) {
             session.setGeometry(keyboard.recognitionGeometry)
-            if (shift == 1 && filtered.any { it.key.spec.code >= 0 }) {
-                shift = 0
-                autoShift = false
-                keyboard.invalidate()
+            if (shift.mode == ShiftMode.ONCE && filtered.any { it.key.spec.code >= 0 }) {
+                shift.consume()
+                keyboard.refreshShiftIndicator()
             }
             session.batch(batch.copy(taps = filtered))
         }
@@ -491,10 +459,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                         window.dismiss()
                         feedback.emit(FeedbackEvent.KEY)
                         session.insertAlternate(output)
-                        if (shift == 1) {
-                            shift = 0
-                            autoShift = false
-                            keyboard.invalidate()
+                        if (shift.mode == ShiftMode.ONCE) {
+                            shift.consume()
+                            keyboard.refreshShiftIndicator()
                         }
                     }
                 button.isSoundEffectsEnabled = false
@@ -514,18 +481,15 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun autoCapitalize(enabled: Boolean) {
-        if (shift != 2) {
-            shift = if (enabled && !editorPolicy.literal) 1 else 0
-            autoShift = enabled
-        }
-        if (::keyboard.isInitialized) keyboard.invalidate()
+        shift.autoCapitalize(enabled && !editorPolicy.literal)
+        if (::keyboard.isInitialized) keyboard.refreshShiftIndicator()
     }
 
     override fun candidates(words: List<WordCandidate>, typedWord: String?) {
         if (candidateState == words && typedToSave == typedWord) return
         candidateState = words
         typedToSave = typedWord
-        if (::strip.isInitialized) renderStrip()
+        if (::displayBar.isInitialized) renderStrip()
     }
 
     private fun chip(label: String, action: () -> Unit): Button =
@@ -561,57 +525,72 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         )
     }
 
+    private fun refreshTypography() {
+        if (!::keyboard.isInitialized) return
+        keyboard.typography = KeyboardTypography.read(prefs)
+        if (::displayBar.isInitialized) displayBar.appearance(keyboard.theme, keyboard.typography)
+    }
+
+    private fun copyFromBar() {
+        if (!session.copy())
+            android.widget.Toast.makeText(
+                    this,
+                    "Select text to copy",
+                    android.widget.Toast.LENGTH_SHORT,
+                )
+                .show()
+    }
+
+    private fun pasteFromBar() {
+        if (session.paste() != true)
+            android.widget.Toast.makeText(
+                    this,
+                    "Paste unavailable",
+                    android.widget.Toast.LENGTH_SHORT,
+                )
+                .show()
+    }
+
     private fun renderStrip() {
-        if (!::strip.isInitialized) return
-        val items =
-            buildList<Pair<String, () -> Unit>> {
-                if (!editorPolicy.literal && candidateState.isNotEmpty()) {
-                    candidateState.forEach { candidate ->
-                        add(candidate.word to { session.choose(candidate) })
-                    }
-                } else if (normalDictionaryField() && recognitionCache.ready(language) == null) {
-                    if (recognitionCache.unavailable(language))
-                        add(
-                            "${language.name}: dictionary unavailable · Retry" to
-                                {
-                                    recognitionCache.warm(language)
-                                    renderStrip()
-                                }
-                        )
-                    else add("Loading ${language.name}…" to {})
-                } else {
-                    if (!editorPolicy.password) {
-                        add("☺ Emoji" to { openPicker("emoji") })
-                        add("U+ Unicode" to { openPicker("unicode") })
-                        add("Emotes" to { openPicker("emotes") })
-                    } else add("Paste" to { session.paste() })
+        if (!::displayBar.isInitialized) return
+        val mode: KeyboardDisplayBar.Mode
+        val items: List<KeyboardDisplayBar.Item>
+        if (!editorPolicy.literal && (candidateState.isNotEmpty() || typedToSave != null)) {
+            mode = KeyboardDisplayBar.Mode.CANDIDATES
+            items = buildList {
+                candidateState.forEach { candidate ->
+                    add(KeyboardDisplayBar.Item(candidate.word, { session.choose(candidate) }))
                 }
-                if (!editorPolicy.literal)
-                    typedToSave?.let { word -> add("+ $word" to { session.saveTypedWord() }) }
+                typedToSave?.let { word ->
+                    add(KeyboardDisplayBar.Item("+ $word", { session.saveTypedWord() }))
+                }
             }
-        // Reuse the same buttons rather than allocating and measuring a new hierarchy per word.
-        for ((index, item) in items.withIndex()) {
-            val (label, action) = item
-            val button =
-                if (index < strip.childCount) strip.getChildAt(index) as Button
-                else chip(label, action).also { strip.addView(it) }
-            if (button.text.toString() != label) button.text = label
-            button.setTextColor(keyboard.theme.text)
-            if (button.tag != keyboard.theme) {
-                button.background = toolbarSurface()
-                button.tag = keyboard.theme
+        } else if (normalDictionaryField() && recognitionCache.ready(language) == null) {
+            mode = KeyboardDisplayBar.Mode.STATUS
+            items =
+                if (recognitionCache.unavailable(language))
+                    listOf(
+                        KeyboardDisplayBar.Item(
+                            "${language.name}: dictionary unavailable · Retry",
+                            {
+                                recognitionCache.warm(language)
+                                renderStrip()
+                            },
+                        )
+                    )
+                else listOf(KeyboardDisplayBar.Item("Loading ${language.name}…", {}, false))
+        } else {
+            mode = KeyboardDisplayBar.Mode.TOOLS
+            items = buildList {
+                if (!editorPolicy.password) {
+                    add(KeyboardDisplayBar.Item("☺ Emoji", { openPicker("emoji") }))
+                    add(KeyboardDisplayBar.Item("Copy", ::copyFromBar))
+                }
+                add(KeyboardDisplayBar.Item("Paste", ::pasteFromBar))
             }
-            button.setOnClickListener { action() }
-            button.isEnabled = !label.startsWith("Loading ")
-            button.visibility = View.VISIBLE
-            button.textSize = if (candidateState.isEmpty() || editorPolicy.literal) 14f else 17f
         }
-        for (index in items.size until strip.childCount) {
-            val button = strip.getChildAt(index)
-            button.visibility = View.GONE
-            button.setOnClickListener(null)
-        }
-        (strip.parent as? HorizontalScrollView)?.scrollTo(0, 0)
+        displayBar.appearance(keyboard.theme, keyboard.typography)
+        displayBar.render(mode, items)
     }
 
     private fun switchLanguage() {
@@ -627,9 +606,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     add("Emoji" to { openPicker("emoji") })
                     add("Unicode" to { openPicker("unicode") })
                     add("Emotes" to { openPicker("emotes") })
-                    add("Copy" to { session.copy() })
+                    add("Copy" to ::copyFromBar)
                 }
-                add("Paste" to { session.paste() })
+                add("Paste" to ::pasteFromBar)
                 add("Language · ${language.name}" to { showLanguageMenu() })
                 add("Layout · ${KeyboardSelection.choices[layoutOverride]}" to { showLayoutMenu() })
                 add(
@@ -682,8 +661,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         closePicker()
         keyboard.resetTouches()
         symbols = 0
-        shift = 0
-        autoShift = false
+        shift.reset()
         session.changeLanguage(next.language)
         language = next.language
         layoutOverride = next.layout

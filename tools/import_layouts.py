@@ -76,6 +76,13 @@ def main():
             dict(key, label=token, codes=[ord(token)], modifier=False)
             for key, token in zip(source_row, tokens)
         ]
+    # No voice input is implemented in V2. Reclaim the dead mic cell for space.
+    for row in layouts.get("kbd_alt", []):
+        mic = next((key for key in row if key["codes"][0] == -200), None)
+        if mic is not None:
+            space = next(key for key in row if key["codes"][0] == 32)
+            space["width"] += mic["width"]
+            row.remove(mic)
     # V2-specific additions; source XML has no Hungarian dictionary, and Romance
     # apostrophes must stay inside the composing word.
     if "hu" in languages:

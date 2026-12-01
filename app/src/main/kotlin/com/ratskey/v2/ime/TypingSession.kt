@@ -555,7 +555,10 @@ class TypingSession(
         connection()?.performContextMenuAction(android.R.id.paste)
     }
 
-    fun copy() = run {
-        if (!policy.password) connection()?.performContextMenuAction(android.R.id.copy)
+    fun copy(): Boolean {
+        if (policy.password) return false
+        val editor = connection() ?: return false
+        if (editor.getSelectedText(0).isNullOrEmpty()) return false
+        return editor.performContextMenuAction(android.R.id.copy)
     }
 }

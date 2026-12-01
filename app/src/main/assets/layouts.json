@@ -414,22 +414,9 @@
         {
           "label": "",
           "codes": [
-            -200
-          ],
-          "width": 0.1,
-          "gap": 0,
-          "edges": [
-            "",
-            "bottom"
-          ],
-          "modifier": false
-        },
-        {
-          "label": "",
-          "codes": [
             32
           ],
-          "width": 0.3,
+          "width": 0.4,
           "gap": 0,
           "edges": [
             "",

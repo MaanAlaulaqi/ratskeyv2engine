@@ -15,6 +15,7 @@ import com.ratskey.engine.MultiTouchSession
 import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.ThemeStore
 import com.ratskey.v2.ime.FeedbackEvent
+import com.ratskey.v2.ime.ShiftMode
 import com.ratskey.v2.layout.KeyboardLayout
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
@@ -34,6 +35,8 @@ class GestureKeyboardView(
 ) : View(context) {
     interface Events {
         fun capital(): Boolean
+
+        fun shiftMode(): ShiftMode
 
         fun canRecognize(): Boolean
 
@@ -106,6 +109,37 @@ class GestureKeyboardView(
     private val finishedTrails = mutableListOf<FinishedTrail>()
     private var trailIndex = 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shiftIndicator = ShiftIndicator()
+    var typography =
+        KeyboardTypography.read(
+            context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
+        )
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    private fun sp(value: Float) =
+        android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            value,
+            resources.displayMetrics,
+        )
+
+    fun refreshShiftIndicator() {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val next =
+                when (events.shiftMode()) {
+                    ShiftMode.OFF -> "Lowercase"
+                    ShiftMode.ONCE -> "Shift on"
+                    ShiftMode.LOCKED -> "Caps lock on"
+                }
+            if (stateDescription != next) stateDescription = next
+        }
+        invalidate()
+    }
+
     private val density = resources.displayMetrics.density
     var theme: KeyboardTheme = ThemeStore(context).active()
         set(value) {
@@ -238,11 +272,10 @@ class GestureKeyboardView(
     private fun label(key: PositionedKey): String {
         val code = key.spec.code
         return when (code) {
-            -1 -> if (events.capital()) "⇪" else "⇧"
+            -1 -> ""
             -2 -> key.spec.label.ifEmpty { "123" }
             -5 -> "⌫"
             -120 -> "◉"
-            -200 -> "🎙"
             32 -> "space"
             10 -> "↵"
             else ->
@@ -308,6 +341,12 @@ class GestureKeyboardView(
                 canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
                 paint.shader = null
             }
+            val shiftKey = key.spec.code == -1
+            val shiftMode = if (shiftKey) events.shiftMode() else ShiftMode.OFF
+            if (shiftKey && shiftMode == ShiftMode.LOCKED) {
+                paint.color = ShiftIndicator.LOCKED_OVERLAY
+                canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+            }
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = density * .7f
             paint.color = theme.border
@@ -315,20 +354,32 @@ class GestureKeyboardView(
             paint.style = Paint.Style.FILL
             paint.color = theme.text
             paint.textAlign = Paint.Align.CENTER
+            if (shiftKey) {
+                shiftIndicator.draw(canvas, rect, shiftMode, theme.text, density)
+                continue
+            }
             paint.textSize =
                 minOf(
-                    g.height * .44f,
-                    if (key.spec.code == 32 || key.spec.code == -2) 14 * density else 21 * density,
+                    g.height * .53f,
+                    sp(
+                        if (key.spec.code == 32 || key.spec.code == -2)
+                            typography.toolbarSp.toFloat()
+                        else typography.keySp.toFloat()
+                    ),
                 )
             val hint = if (events.capital()) visual.capitalHint else visual.hint
+            val keyLabel = label(key)
+            val measured = paint.measureText(keyLabel)
+            val available = (rect.width() - 6 * density).coerceAtLeast(1f)
+            if (measured > available) paint.textSize *= available / measured
             canvas.drawText(
-                label(key),
+                keyLabel,
                 rect.centerX(),
                 rect.centerY() - (paint.ascent() + paint.descent()) / 2,
                 paint,
             )
             if (!hint.isNullOrEmpty()) {
-                paint.textSize = minOf(12 * density, g.height * .23f)
+                paint.textSize = minOf(sp(typography.hintSp.toFloat()), g.height * .29f)
                 paint.textAlign = Paint.Align.RIGHT
                 paint.alpha = 200
                 canvas.drawText(

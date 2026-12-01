@@ -25,7 +25,7 @@ class SetupActivity : Activity() {
     private lateinit var layoutButton: Button
     private val selectionListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if ((key == "language" || key == "layout") && ::preview.isInitialized)
+            if (KeyboardSelection.isSelectionPreference(key) && ::preview.isInitialized)
                 preview.post { refreshSelection() }
         }
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
@@ -120,12 +120,21 @@ class SetupActivity : Activity() {
                 startActivity(Intent(this, ThemeManagerActivity::class.java))
             }
         appearance.addView(themeButton)
+        appearance.addView(
+            button("Keyboard text size  ›") {
+                showTypographyDialog(this, prefs) {
+                    preview.typography = KeyboardTypography.read(prefs)
+                }
+            }
+        )
         preview =
             GestureKeyboardView(
                 this,
                 layouts,
                 object : GestureKeyboardView.Events {
                     override fun capital() = false
+
+                    override fun shiftMode() = com.ratskey.v2.ime.ShiftMode.OFF
 
                     override fun canRecognize() = false
 
@@ -269,6 +278,7 @@ class SetupActivity : Activity() {
 
     private fun refreshTheme() {
         preview.theme = themes.active()
+        preview.typography = KeyboardTypography.read(prefs)
         themeButton.text = "Theme profiles · ${themes.active().name}  ›"
     }
 }

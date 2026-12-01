@@ -1,0 +1,36 @@
+package com.ratskey.v2.ime
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ShiftStateTest {
+    @Test
+    fun manualTapCyclesAndDoubleTapLocks() {
+        val shift = ShiftState()
+        assertEquals(ShiftMode.OFF, shift.mode)
+        shift.tap(1000)
+        assertEquals(ShiftMode.ONCE, shift.mode)
+        shift.tap(1180)
+        assertEquals(ShiftMode.LOCKED, shift.mode)
+        shift.consume()
+        shift.autoCapitalize(false)
+        assertEquals(ShiftMode.LOCKED, shift.mode)
+        shift.tap(1600)
+        assertEquals(ShiftMode.OFF, shift.mode)
+    }
+
+    @Test
+    fun singleShiftIsConsumedAndAutomaticShiftDoesNotLock() {
+        val shift = ShiftState()
+        shift.tap(1000)
+        shift.consume()
+        assertEquals(ShiftMode.OFF, shift.mode)
+        shift.autoCapitalize(true)
+        assertEquals(ShiftMode.ONCE, shift.mode)
+        shift.tap(1100)
+        assertEquals(ShiftMode.OFF, shift.mode)
+        shift.tap(2000)
+        shift.tap(2400)
+        assertEquals(ShiftMode.OFF, shift.mode)
+    }
+}

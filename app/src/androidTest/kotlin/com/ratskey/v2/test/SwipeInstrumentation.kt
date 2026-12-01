@@ -23,17 +23,20 @@ class SwipeInstrumentation : Instrumentation() {
     private val report = StringBuilder()
     private var languageAuditOnly = false
     private var languageLiveOnly = false
+    private var toolbarAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         languageAuditOnly = arguments?.getString("languageAuditOnly") == "true"
         languageLiveOnly = arguments?.getString("languageLiveOnly") == "true"
+        toolbarAuditOnly = arguments?.getString("toolbarAuditOnly") == "true"
         start()
     }
 
     override fun onStart() {
         try {
             LanguageAudit.run(targetContext, report)
+            runLayoutPreferenceAudit()
             if (languageAuditOnly) {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
@@ -46,12 +49,12 @@ class SwipeInstrumentation : Instrumentation() {
                 .getSharedPreferences("keyboard_preferences", 0)
                 .edit()
                 .putString("language", "en")
-                .putString("layout", "default")
+                .putString("layout_en", "default")
                 .putBoolean("auto_cap", false)
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
-            if (languageLiveOnly) {
+            if (languageLiveOnly || toolbarAuditOnly) {
                 val activity =
                     startActivitySync(
                         Intent(targetContext, SetupActivity::class.java)
@@ -60,7 +63,10 @@ class SwipeInstrumentation : Instrumentation() {
                         as SetupActivity
                 val normal = activity.findViewById<EditText>(android.R.id.input)
                 focus(activity, normal)
-                runLiveLanguageAudit(normal)
+                if (toolbarAuditOnly) {
+                    runToolbarAudit(normal)
+                    runTypographyAudit(activity)
+                } else runLiveLanguageAudit(normal)
                 runOnMainSync { activity.finish() }
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
@@ -214,6 +220,7 @@ class SwipeInstrumentation : Instrumentation() {
             val normal = activity.findViewById<EditText>(android.R.id.input)
             val password = activity.findViewById<EditText>(android.R.id.edit)
             focus(activity, normal)
+            runToolbarAudit(normal)
             runLiveLanguageAudit(normal)
             val keyboard = waitForKeyboard()
             report.appendLine("Keyboard bounds: $keyboard")
@@ -310,6 +317,12 @@ class SwipeInstrumentation : Instrumentation() {
                 throw e
             }
             report.appendLine("PASS simultaneous two-pointer recognition: $expected")
+            await("ranked display bar with fixed menu") {
+                findCandidate(expected) != null && findCandidate("☰") != null &&
+                    findCandidate("Copy") == null
+            }
+            screenshot("candidate-strip")
+            report.appendLine("PASS ranked candidate strip replaces idle tools and retains menu")
             val alternative = ranked.firstOrNull { it.word != expected }?.word
             if (alternative != null) {
                 await("visible alternative '$alternative'") {
@@ -1138,6 +1151,127 @@ class SwipeInstrumentation : Instrumentation() {
                 },
             )
         }
+    }
+
+    private fun runLayoutPreferenceAudit() {
+        val prefs = targetContext.getSharedPreferences("layout_preference_audit", 0)
+        prefs.edit().clear().putString("layout", "dvorak").commit()
+        try {
+            val layouts = LayoutRepository(targetContext)
+            val selection = com.ratskey.v2.layout.KeyboardSelection(prefs, layouts)
+            check(selection.current().layout == "default")
+            selection.selectLayout("dvorak")
+            selection.selectLanguage(layouts.language("fr"))
+            check(selection.current().layout == "default")
+            check(layouts.names(selection.current().language, selection.current().layout).first == "kbd_azerty_fr")
+            selection.selectLayout("qwertz")
+            selection.selectLanguage(layouts.language("de"))
+            check(selection.current().layout == "default")
+            check(layouts.names(selection.current().language, selection.current().layout).first == "kbd_qwertz_de")
+            selection.selectLanguage(layouts.language("ar"))
+            selection.selectLayout("dvorak")
+            check(selection.current().layout == "default")
+            selection.selectLanguage(layouts.language("en"))
+            val reopened = com.ratskey.v2.layout.KeyboardSelection(prefs, layouts)
+            check(reopened.current().layout == "dvorak")
+            reopened.selectLanguage(layouts.language("fr"))
+            check(reopened.current().layout == "qwertz")
+            report.appendLine("PASS native first-use layout and independent remembered language preferences")
+            val alternate = layouts.build("kbd_alt", 400, 60).keys
+            check(alternate.none { it.spec.code == -200 })
+            check(alternate.first { it.spec.code == 32 }.spec.width == .4)
+            report.appendLine("PASS unused microphone removed and spacebar expanded")
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
+    private fun runTypographyAudit(activity: SetupActivity) {
+        val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
+        val original = com.ratskey.v2.ui.KeyboardTypography.read(prefs)
+        fun nodes(): Sequence<AccessibilityNodeInfo> {
+            fun walk(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+                yield(node)
+                for (i in 0 until node.childCount) node.getChild(i)?.let { yieldAll(walk(it)) }
+            }
+            return uiAutomation.windows.asSequence().mapNotNull { it.root }.flatMap { walk(it) }
+        }
+        try {
+            runOnMainSync {
+                activity.getSystemService(InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
+                fun find(view: android.view.View): android.widget.Button? {
+                    if (view is android.widget.Button && view.text.startsWith("Keyboard text size")) return view
+                    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                        find(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                check(find(activity.window.decorView)?.performClick() == true)
+            }
+            await("key size slider") {
+                nodes().firstOrNull { it.contentDescription?.toString() == "Key labels" }
+                    ?.performAction(
+                        AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                        Bundle().apply {
+                            putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 10f)
+                        },
+                    ) == true
+            }
+            SystemClock.sleep(200)
+            screenshot("typography")
+            await("apply text sizes") {
+                nodes().firstOrNull { it.isClickable && it.text?.toString()?.equals("Apply", true) == true }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            await("saved typography") { com.ratskey.v2.ui.KeyboardTypography.read(prefs).keySp == 24 }
+            report.appendLine("PASS typography dialog adjusts and saves key text size")
+        } finally {
+            original.write(prefs)
+        }
+    }
+
+    private fun runToolbarAudit(normal: EditText) {
+        val board = waitForKeyboard()
+        await("idle toolbar") {
+            listOf("☺ Emoji", "Copy", "Paste", "☰").all { findCandidate(it) != null }
+        }
+        screenshot("idle-toolbar")
+        report.appendLine("PASS separate idle emoji, copy, paste and fixed menu")
+        val layouts = LayoutRepository(targetContext)
+        val layout = layouts.build(layouts.language("en").layout, board.width(), board.height() / 4)
+        fun hit(code: Int) {
+            val key = layout.keys.first { it.spec.code == code }.geometry
+            tap(board.left + key.x + key.width / 2f, board.top + key.y + key.height / 2f)
+        }
+        fun shiftState(value: String) = uiAutomation.windows
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .mapNotNull { it.root }
+            .any { findKeyboard(it)?.stateDescription?.toString() == value }
+        await("lowercase shift") { shiftState("Lowercase") }
+        SystemClock.sleep(200)
+        screenshot("shift-off")
+        hit(-1)
+        await("single shift") { shiftState("Shift on") }
+        SystemClock.sleep(200)
+        screenshot("shift-once")
+        hit('a'.code)
+        await("single capital consumed") { text(normal) == "A" && shiftState("Lowercase") }
+        runOnMainSync { normal.setText("") }
+        SystemClock.sleep(450)
+        hit(-1)
+        hit(-1)
+        await("caps lock") { shiftState("Caps lock on") }
+        SystemClock.sleep(200)
+        screenshot("shift-locked")
+        hit('a'.code)
+        hit('b'.code)
+        await("persistent caps lock") { text(normal) == "AB" && shiftState("Caps lock on") }
+        hit(-1)
+        await("caps lock off") { shiftState("Lowercase") }
+        runOnMainSync { normal.setText("") }
+        SystemClock.sleep(450)
+        report.appendLine("PASS lowercase, single shift, persistent caps lock and unlock")
     }
 
     private fun runLiveLanguageAudit(normal: EditText) {

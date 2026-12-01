@@ -1,0 +1,128 @@
+package com.ratskey.v2.ui
+
+import android.app.AlertDialog
+import android.content.Context
+import android.content.SharedPreferences
+import android.view.Gravity
+import android.widget.*
+import com.ratskey.v2.data.ThemeStore
+
+/** Local device sizing controls; profiles remain color/gradient profiles. */
+internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, onSaved: () -> Unit) {
+    val density = context.resources.displayMetrics.density
+    fun dp(v: Int) = (v * density).toInt()
+    val theme = ThemeStore(context).active()
+    var draft = KeyboardTypography.read(prefs)
+    val content =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(16))
+        }
+    val sample =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ThemeSurface(theme.deck, theme.deckFill, dp(10).toFloat())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+    val candidate =
+        TextView(context).apply {
+            text = "hello   ·   world   ·   help"
+            gravity = Gravity.CENTER
+            setTextColor(theme.text)
+        }
+    val key =
+        TextView(context).apply {
+            text = "A    B    C"
+            gravity = Gravity.CENTER
+            setTextColor(theme.text)
+        }
+    val hint =
+        TextView(context).apply {
+            text = "á     é     ő"
+            gravity = Gravity.CENTER
+            setTextColor(theme.text)
+        }
+    val toolbar =
+        TextView(context).apply {
+            text = "☺ Emoji     Copy     Paste"
+            gravity = Gravity.CENTER
+            setTextColor(theme.text)
+        }
+    sample.addView(candidate, LinearLayout.LayoutParams(-1, dp(42)))
+    sample.addView(key, LinearLayout.LayoutParams(-1, dp(48)))
+    sample.addView(hint, LinearLayout.LayoutParams(-1, dp(28)))
+    sample.addView(toolbar, LinearLayout.LayoutParams(-1, dp(42)))
+    content.addView(sample)
+    val updates = mutableListOf<() -> Unit>()
+    fun redraw() {
+        candidate.textSize = draft.candidateSp.toFloat()
+        key.textSize = draft.keySp.toFloat()
+        hint.textSize = draft.hintSp.toFloat()
+        toolbar.textSize = draft.toolbarSp.toFloat()
+    }
+    fun slider(name: String, min: Int, max: Int, read: () -> Int, write: (Int) -> Unit) {
+        val title =
+            TextView(context).apply {
+                text = "$name · ${read()} sp"
+                setPadding(0, dp(12), 0, 0)
+            }
+        content.addView(title)
+        val bar =
+            SeekBar(context).apply {
+                this.max = max - min
+                progress = read() - min
+                contentDescription = name
+                setOnSeekBarChangeListener(
+                    object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(
+                            bar: SeekBar,
+                            progress: Int,
+                            fromUser: Boolean,
+                        ) {
+                            if (fromUser) {
+                                write(min + progress)
+                                title.text = "$name · ${read()} sp"
+                                redraw()
+                            }
+                        }
+
+                        override fun onStartTrackingTouch(bar: SeekBar) {}
+
+                        override fun onStopTrackingTouch(bar: SeekBar) {}
+                    }
+                )
+            }
+        content.addView(bar)
+        updates.add {
+            bar.progress = read() - min
+            title.text = "$name · ${read()} sp"
+        }
+    }
+    slider("Key labels", 14, 28, { draft.keySp }) { draft = draft.copy(keySp = it) }
+    slider("Secondary hints", 9, 16, { draft.hintSp }) { draft = draft.copy(hintSp = it) }
+    slider("Word suggestions", 14, 24, { draft.candidateSp }) {
+        draft = draft.copy(candidateSp = it)
+    }
+    slider("Toolbar labels", 12, 19, { draft.toolbarSp }) { draft = draft.copy(toolbarSp = it) }
+    content.addView(
+        Button(context).apply {
+            text = "Reset defaults"
+            isAllCaps = false
+            setOnClickListener {
+                draft = KeyboardTypography()
+                updates.forEach { it() }
+                redraw()
+            }
+        }
+    )
+    redraw()
+    AlertDialog.Builder(context)
+        .setTitle("Keyboard text size")
+        .setView(ScrollView(context).apply { addView(content) })
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Apply") { _, _ ->
+            draft.write(prefs)
+            onSaved()
+        }
+        .show()
+}
