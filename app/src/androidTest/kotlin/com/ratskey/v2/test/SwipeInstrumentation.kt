@@ -54,6 +54,8 @@ class SwipeInstrumentation : Instrumentation() {
             }
             runOnMainSync { SearchQueryAudit.run(targetContext) }
             report.appendLine("PASS isolated search InputConnection composition, selection, deletion and closure")
+            runOnMainSync { AppearanceProfileAudit.run(targetContext) }
+            report.appendLine("PASS personalized appearance JSON, legacy and malformed fallback, profile persistence and global preferences")
             if (!coreAuditOnly && !polishAuditOnly) LanguageAudit.run(targetContext, report)
             runLayoutPreferenceAudit()
             if (languageAuditOnly) {

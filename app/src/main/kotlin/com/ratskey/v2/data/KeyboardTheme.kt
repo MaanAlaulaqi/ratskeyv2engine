@@ -18,6 +18,7 @@ data class KeyboardTheme(
     val deckFill: ThemeFill = ThemeFill.solid(deck),
     val keyFill: ThemeFill = ThemeFill.legacy(key, gradientEnd, gradient),
     val functionFill: ThemeFill = ThemeFill.legacy(function, gradientEnd, gradient),
+    val appearance: AppearanceProfile = AppearanceProfile(),
 ) {
     companion object {
         /** Original near-black native palette; no change to existing profile definitions. */
@@ -103,6 +104,36 @@ class ThemeStore(context: Context) {
         ) +
             listOf(
                 KeyboardTheme.carbon(),
+                palette(
+                    "Typewriter", "#CFC1A9", "#EDE3CF", "#D1C4AC",
+                    "#26231D", "#3F5040", "#5C5547", "#B9AE9A",
+                ).copy(
+                    appearance = AppearanceProfile(
+                        keyFont = FontChoice("courier-prime"),
+                        candidateFont = FontChoice("courier-prime"),
+                        keys = KeyAppearance(2f, 1.5f, .7f),
+                        firstTrail = TrailSettings(color = 0xff795027.toInt()),
+                        secondTrail = TrailSettings(color = 0xff3f6a65.toInt()),
+                    )
+                ),
+                palette(
+                    "Neon", "#10101B", "#202038", "#303056",
+                    "#F0EFFC", "#70F9FF", "#55477A", "#365784",
+                ).copy(
+                    appearance = AppearanceProfile(
+                        firstTrail = TrailSettings(TrailStyle.NEON, 0xff70f9ff.toInt(), glow = 80, fadeMs = 380),
+                        secondTrail = TrailSettings(TrailStyle.NEON, 0xffff78ca.toInt(), glow = 80, fadeMs = 380),
+                    )
+                ),
+                palette(
+                    "Raccoon", "#202426", "#343B3D", "#485152",
+                    "#F2F4F1", "#D6B982", "#616B6B", "#64706C",
+                ).copy(
+                    appearance = AppearanceProfile(
+                        firstTrail = TrailSettings(TrailStyle.EMOJI, 0xffe8d8b7.toInt(), glyph = "🦝", spacingDp = 24f, fadeMs = 450),
+                        secondTrail = TrailSettings(TrailStyle.EMOJI, 0xffe8d8b7.toInt(), glyph = "🐾", spacingDp = 24f, fadeMs = 450),
+                    )
+                ),
                 palette(
                     "Awareness",
                     "#2c242a",
@@ -197,10 +228,14 @@ class ThemeStore(context: Context) {
 
     // Existing custom names keep precedence over newly introduced optional presets.
     val presets: List<KeyboardTheme>
-        get() =
-            allPresets.filterIndexed { index, theme ->
-                index < 4 || !prefs.contains("profile:${theme.name}")
+        get() {
+            val customNames = prefs.all.keys.mapNotNull { key ->
+                key.takeIf { it.startsWith("profile:") }?.removePrefix("profile:")
             }
+            return allPresets.filterIndexed { index, theme ->
+                index < 4 || customNames.none { it.equals(theme.name, ignoreCase = true) }
+            }
+        }
 
     private fun palette(
         name: String,
@@ -316,6 +351,7 @@ class ThemeStore(context: Context) {
                 put("deckFill", encodeFill(t.deckFill))
                 put("keyFill", encodeFill(t.keyFill))
                 put("functionFill", encodeFill(t.functionFill))
+                put("appearance", AppearanceProfileJson.encode(t.appearance))
             }
             .toString()
 
@@ -349,6 +385,7 @@ class ThemeStore(context: Context) {
                         it.getString("gradient"),
                     ),
                 ),
+                AppearanceProfileJson.decode(it.optJSONObject("appearance")),
             )
         }
 
