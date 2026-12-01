@@ -155,7 +155,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 setBackgroundColor(Color.rgb(22, 27, 36))
             }
         keyboard = GestureKeyboardView(this, layouts, this)
-        displayBar = KeyboardDisplayBar(this) { showToolsMenu() }
+        displayBar = KeyboardDisplayBar(this)
         root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
         root.addView(keyboard, LinearLayout.LayoutParams(-1, -2))
         keyboard.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
@@ -693,14 +693,28 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     )
                 else listOf(KeyboardDisplayBar.Item("Loading ${language.name}…", {}, false))
         } else {
-            mode = KeyboardDisplayBar.Mode.TOOLS
-            items = buildList {
-                if (!editorPolicy.password) {
-                    add(KeyboardDisplayBar.Item("☺ Emoji", { openPicker("emoji") }))
-                    add(KeyboardDisplayBar.Item("Copy", ::copyFromBar))
-                }
-                add(KeyboardDisplayBar.Item("Paste", ::pasteFromBar))
-            }
+            displayBar.appearance(keyboard.theme, keyboard.typography)
+            displayBar.renderTools(listOf(
+                buildList {
+                    if (!editorPolicy.password) {
+                        add(KeyboardDisplayBar.Item("☺ Emoji", { openPicker("emoji") }))
+                        add(KeyboardDisplayBar.Item("Copy", ::copyFromBar))
+                    }
+                    add(KeyboardDisplayBar.Item("Paste", ::pasteFromBar))
+                },
+                if (editorPolicy.password) emptyList() else listOf(
+                    KeyboardDisplayBar.Item("Unicode", { openPicker("unicode") }),
+                    KeyboardDisplayBar.Item("Emotes", { openPicker("emotes") }),
+                ),
+                listOf(
+                    KeyboardDisplayBar.Item("Language", { showLanguageMenu() }, description = "Language · ${language.name}"),
+                    KeyboardDisplayBar.Item("Layout", { showLayoutMenu() }, description = "Layout · ${KeyboardSelection.choices[layoutOverride]}"),
+                    KeyboardDisplayBar.Item("Settings", {
+                        startActivity(Intent(this@RatsKeyIme, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }),
+                ),
+            ))
+            return
         }
         displayBar.appearance(keyboard.theme, keyboard.typography)
         displayBar.render(mode, items)
@@ -710,38 +724,6 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         val previous = prefs.getString("previous_language", "en") ?: "en"
         if (previous != language.code) setLanguage(layouts.language(previous))
         else showLanguageMenu()
-    }
-
-    private fun showToolsMenu() {
-        if (searching) {
-            menu("Search tools", listOf("Back to symbols" to { requestUi(UiEvent.Back) },
-                "Close picker" to { requestUi(UiEvent.Close) },
-                "Language · ${language.name}" to { showLanguageMenu() },
-                "Layout · ${KeyboardSelection.choices[layoutOverride]}" to { showLayoutMenu() }))
-            return
-        }
-        val actions =
-            buildList<Pair<String, () -> Unit>> {
-                if (!editorPolicy.password) {
-                    add("Emoji" to { openPicker("emoji") })
-                    add("Unicode" to { openPicker("unicode") })
-                    add("Emotes" to { openPicker("emotes") })
-                    add("Copy" to ::copyFromBar)
-                }
-                add("Paste" to ::pasteFromBar)
-                add("Language · ${language.name}" to { showLanguageMenu() })
-                add("Layout · ${KeyboardSelection.choices[layoutOverride]}" to { showLayoutMenu() })
-                add(
-                    "Settings" to
-                        {
-                            startActivity(
-                                Intent(this@RatsKeyIme, SetupActivity::class.java)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
-                )
-            }
-        menu("Keyboard tools", actions)
     }
 
     private fun showLanguageMenu() =
@@ -1108,6 +1090,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 }))
             }
             if (searchPending) add(KeyboardDisplayBar.Item("Searching…", {}, false))
+            add(KeyboardDisplayBar.Item("Close picker", { requestUi(UiEvent.Close) }))
+            add(KeyboardDisplayBar.Item("Language", { showLanguageMenu() }))
+            add(KeyboardDisplayBar.Item("Layout", { showLayoutMenu() }))
         }
         displayBar.appearance(keyboard.theme, keyboard.typography)
         displayBar.render(KeyboardDisplayBar.Mode.SEARCH, items, preservePosition)

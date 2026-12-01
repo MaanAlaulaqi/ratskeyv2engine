@@ -376,12 +376,12 @@ class SwipeInstrumentation : Instrumentation() {
                 throw e
             }
             report.appendLine("PASS simultaneous two-pointer recognition: $expected")
-            await("ranked display bar with fixed menu") {
-                findCandidate(expected) != null && findCandidate("☰") != null &&
+            await("ranked display bar without idle tools") {
+                findCandidate(expected) != null && findCandidate("☰") == null &&
                     findCandidate("Copy") == null
             }
             screenshot("candidate-strip")
-            report.appendLine("PASS ranked candidate strip replaces idle tools and retains menu")
+            report.appendLine("PASS ranked candidate strip takes priority over idle toolbar")
             val alternative = ranked.firstOrNull { it.word != expected }?.word
             if (alternative != null) {
                 await("visible alternative '$alternative'") {
@@ -689,11 +689,9 @@ class SwipeInstrumentation : Instrumentation() {
             val arabic = layouts.language("ar")
             setEditor("")
             fun menuChoice(label: String) {
-                await("keyboard menu available") {
-                    findCandidate("☰")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-                }
+                await("toolbar option $label") { findToolbarItem(label) != null }
                 if (label == "Layout · Language default") screenshot("keyboard-tools")
-                choosePopup(label)
+                check(findToolbarItem(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
             }
             val sharedSelection = com.ratskey.v2.layout.KeyboardSelection(settings, layouts)
             menuChoice("Layout · Language default")
@@ -1129,7 +1127,7 @@ class SwipeInstrumentation : Instrumentation() {
             waitForKeyboard()
             setEditor("")
             await("readable emoji toolbar button") {
-                findCandidate("☺ Emoji")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                findToolbarItem("☺ Emoji")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
             await("emoji picker tabs") {
                 findCandidate("Unicode") != null && findCandidate("Emotes") != null
@@ -1750,7 +1748,7 @@ class SwipeInstrumentation : Instrumentation() {
             }
         }
         fun twoSwipes(expected: String) {
-            await("dictionary ready") { findCandidate("Copy") != null }
+            await("dictionary ready") { findToolbarItem("Copy") != null }
             swipeCat()
             await("first swipe") { text(normal) == "cat" }
             swipeCat()
@@ -1914,7 +1912,7 @@ class SwipeInstrumentation : Instrumentation() {
         }
         try {
             setField(android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
-            await("recognition ready in no-suggestions field") { findCandidate("☺ Emoji") != null }
+            await("recognition ready in no-suggestions field") { findToolbarItem("☺ Emoji") != null }
             swipeCat()
             await("no-suggestions field recognizes cat") { text(normal) == "cat" }
             await("no-suggestions swipe alternatives") { findCandidate("cat") != null }
@@ -1923,7 +1921,7 @@ class SwipeInstrumentation : Instrumentation() {
             SystemClock.sleep(250)
             for (c in "teh ") press(c.code)
             await("no-suggestions field does not correct taps") { text(normal) == "teh " }
-            check(findCandidate("Copy") != null)
+            check(findToolbarItem("Copy") != null)
             report.appendLine("PASS no-suggestions manual typing does not autocorrect or show typed candidates")
             setText("keep cat")
             flick(-5)
@@ -1937,7 +1935,7 @@ class SwipeInstrumentation : Instrumentation() {
                 android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
                 android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)) {
                 setField(variation)
-                await("address toolbar and dictionary ready") { findCandidate("Copy") != null }
+                await("address toolbar and dictionary ready") { findToolbarItem("Copy") != null }
                 swipeCat()
                 await("address swipe recognizes cat") { text(normal) == "cat" }
                 setText("keep cat")
@@ -1966,7 +1964,7 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS URI, email and web-email retain swipes and word-delete; email uses punctuation wheel")
             report.appendLine("PASS URL domain chooser lists common endings and appends selected suffix without spacing")
             setField(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
-            await("password toolbar") { findCandidate("Paste") != null && findCandidate("Copy") == null }
+            await("password toolbar") { findToolbarItem("Paste") != null && findCandidate("Copy") == null }
             press('a'.code)
             holdPeriod()
             await("password period remains literal") { text(normal) == "a." }
@@ -1979,7 +1977,7 @@ class SwipeInstrumentation : Instrumentation() {
             check(popupOption(".com") == null)
             report.appendLine("PASS true password remains literal, no word-delete, domain shortcut or copy")
             setField(android.text.InputType.TYPE_TEXT_VARIATION_NORMAL)
-            await("normal toolbar") { findCandidate("☺ Emoji") != null }
+            await("normal toolbar") { findToolbarItem("☺ Emoji") != null }
             swipeCat()
             await("normal recognition restored") { text(normal) == "cat" && findCandidate("cat") != null }
             runOnMainSync { normal.setText("") }
@@ -2114,10 +2112,36 @@ class SwipeInstrumentation : Instrumentation() {
     private fun runToolbarAudit(normal: EditText) {
         val board = waitForKeyboard()
         await("idle toolbar") {
-            listOf("☺ Emoji", "Copy", "Paste", "☰").all { findCandidate(it) != null }
+            listOf("☺ Emoji", "Copy", "Paste").all { findCandidate(it) != null } && findCandidate("☰") == null
         }
         screenshot("idle-toolbar")
-        report.appendLine("PASS separate idle emoji, copy, paste and fixed menu")
+        report.appendLine("PASS separate idle emoji, copy, paste and no floating-menu affordance")
+        fun swipeToolbar(left: Boolean) {
+            val rect = Rect()
+            checkNotNull(toolbarNode()).getBoundsInScreen(rect)
+            val from = (if (left) rect.right - rect.width() * .12f else rect.left + rect.width() * .12f) to rect.centerY().toFloat()
+            val to = (if (left) rect.left + rect.width() * .12f else rect.right - rect.width() * .12f) to rect.centerY().toFloat()
+            val down = SystemClock.uptimeMillis()
+            inject(down, down, MotionEvent.ACTION_DOWN, listOf(0 to from))
+            for (step in 1..5) {
+                SystemClock.sleep(25)
+                inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to (from.first + (to.first - from.first) * step / 5f to from.second)))
+            }
+            inject(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to to))
+        }
+        val beforeToolbar = text(normal)
+        swipeToolbar(true)
+        await("toolbar symbol page") { findCandidate("Unicode") != null && findCandidate("Emotes") != null }
+        screenshot("toolbar-symbol-page")
+        swipeToolbar(true)
+        await("toolbar settings page") { findCandidate("Language") != null && findCandidate("Layout") != null && findCandidate("Settings") != null }
+        screenshot("toolbar-settings-page")
+        swipeToolbar(false)
+        await("toolbar symbol page restored") { findCandidate("Unicode") != null }
+        swipeToolbar(false)
+        await("toolbar first page restored") { findCandidate("☺ Emoji") != null }
+        check(text(normal) == beforeToolbar)
+        report.appendLine("PASS horizontal idle toolbar swipes paginate without activating tools or changing host text")
         val layouts = LayoutRepository(targetContext)
         val layout = layouts.build(layouts.language("en").layout, board.width(), board.height() / 4)
         fun hit(code: Int) {
@@ -2187,10 +2211,8 @@ class SwipeInstrumentation : Instrumentation() {
             }
         }
         fun menuChoice(label: String) {
-            await("keyboard menu available") {
-                findCandidate("☰")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-            }
-            choosePopup(label)
+            await("toolbar option $label") { findToolbarItem(label) != null }
+            check(findToolbarItem(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
         }
         var activeLanguage = lang
         for ((code, word) in LanguageAudit.fixtures.filterKeys { it != "en" }) {
@@ -2200,7 +2222,7 @@ class SwipeInstrumentation : Instrumentation() {
             choosePopup(requested.name)
             await("selected ${requested.name}") { sharedSelection.current().language.code == code }
             runOnMainSync { sharedSelection.selectLayout("default") }
-            await("dictionary ready for ${requested.name}") { findCandidate("☺ Emoji") != null }
+            await("dictionary ready for ${requested.name}") { findToolbarItem("☺ Emoji") != null }
             val board = waitForKeyboard()
             val display =
                 layouts.build(
@@ -2292,7 +2314,7 @@ class SwipeInstrumentation : Instrumentation() {
         menuChoice("Language · ${activeLanguage.name}")
         choosePopup(lang.name)
         await("English dictionary ready after language roundtrip") {
-            findCandidate("☺ Emoji") != null
+            findToolbarItem("☺ Emoji") != null
         }
         setEditor("")
         val restoredBoard = waitForKeyboard()
@@ -2393,6 +2415,28 @@ class SwipeInstrumentation : Instrumentation() {
             window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
                 window.root?.let(::contains) == true
         }
+    }
+
+    private fun toolbarNode(): AccessibilityNodeInfo? {
+        fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.contentDescription?.toString() == "Swipeable keyboard toolbar") return node
+            for (i in 0 until node.childCount) node.getChild(i)?.let { find(it)?.let { found -> return found } }
+            return null
+        }
+        return uiAutomation.windows.asSequence()
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .mapNotNull { it.root?.let(::find) }.firstOrNull()
+    }
+
+    private fun findToolbarItem(label: String): AccessibilityNodeInfo? {
+        val node = toolbarNode() ?: return null
+        val current = node.findAccessibilityNodeInfosByText(label).firstOrNull {
+            it.isClickable && (it.text?.toString() == label || it.contentDescription?.toString() == label)
+        }
+        if (current != null) return current
+        val backwards = label in setOf("☺ Emoji", "Copy", "Paste")
+        node.performAction(if (backwards) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        return null
     }
 
     private fun findCandidate(word: String): AccessibilityNodeInfo? {

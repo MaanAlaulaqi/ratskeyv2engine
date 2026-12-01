@@ -113,7 +113,7 @@ internal object FontLibraryAudit {
                 }
             }
         }
-        val bar = KeyboardDisplayBar(context) { }
+        val bar = KeyboardDisplayBar(context)
         bar.appearance(
             theme.copy(appearance = theme.appearance.copy(candidateFont = FontChoice("courier-prime"))),
             KeyboardTypography(),

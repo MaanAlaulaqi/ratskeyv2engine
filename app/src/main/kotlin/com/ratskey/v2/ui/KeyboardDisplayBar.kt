@@ -9,6 +9,10 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlin.math.abs
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -18,7 +22,7 @@ import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.FontRepository
 
 /** Independent idle tools and a flat, ranked candidate strip. Reuses cells on each recognition. */
-internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
+internal class KeyboardDisplayBar(context: Context) :
     LinearLayout(context) {
     data class Item(
         val label: String,
@@ -42,7 +46,7 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
     private var arabicFont = Typeface.DEFAULT
     private var arabicEmphasisFont = Typeface.DEFAULT_BOLD
     private val tools =
-        LinearLayout(context).apply {
+        ToolPages(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -69,13 +73,6 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             addView(searchPrefix, LayoutParams(-2, -1))
             addView(scroll, LayoutParams(0, -1, 1f))
         }
-    private val menu =
-        Cell(context).apply {
-            text = "☰"
-            contentDescription = "Keyboard menu"
-            if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = "Keyboard menu"
-            setOnClickListener { menuAction() }
-        }
     private var theme: KeyboardTheme? = null
     private var tokens: NativeUiTokens? = null
     private var typography = KeyboardTypography()
@@ -86,7 +83,7 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         addView(content, LayoutParams(0, -1, 1f))
-        addView(menu, LayoutParams(dp(48), -1))
+
     }
 
     private fun dp(n: Int) = (resources.displayMetrics.density * n).toInt()
@@ -111,15 +108,30 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
         emphasisFont = fonts.resolveForText(emphasis, "A")
         arabicFont = fonts.resolveForText(choice, "سلام")
         arabicEmphasisFont = fonts.resolveForText(emphasis, "سلام")
-        menu.setTextColor(theme.text)
-        menu.textSize = 23f
-        menu.separatorColor = theme.border
-        menu.background = ripple(theme)
-        menu.invalidate()
         pool.forEach {
             it.background = ripple(theme)
             it.separatorColor = theme.border
         }
+    }
+
+    private var toolPages: List<List<Item>> = emptyList()
+    private var page = 0
+
+    fun renderTools(pages: List<List<Item>>) {
+        toolPages = pages.filter { it.isNotEmpty() }
+        page = page.coerceIn(0, (toolPages.size - 1).coerceAtLeast(0))
+        render(Mode.TOOLS, toolPages.getOrElse(page) { emptyList() })
+        tools.invalidate()
+    }
+
+    private fun changePage(delta: Int): Boolean {
+        if (mode != Mode.TOOLS) return false
+        val next = (page + delta).coerceIn(0, (toolPages.size - 1).coerceAtLeast(0))
+        if (next == page) return false
+        page = next
+        renderTools(toolPages)
+        tools.announceForAccessibility("Toolbar page ${page + 1} of ${toolPages.size}")
+        return true
     }
 
     fun render(nextMode: Mode, items: List<Item>, preservePosition: Boolean = false) {
@@ -229,6 +241,78 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
         val a = luminance(theme.accent)
         val b = luminance(theme.deck)
         return if ((maxOf(a, b) + .05) / (minOf(a, b) + .05) >= 3.0) theme.accent else theme.text
+    }
+
+    /** Only idle tools intercept horizontal drags; candidate/search scrolling is untouched. */
+    private inner class ToolPages(context: Context) : LinearLayout(context) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private val dots = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var startX = 0f
+        private var startY = 0f
+        private var dragging = false
+
+        init {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = "Swipeable keyboard toolbar"
+        }
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.x
+                    startY = event.y
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(event.x - startX)
+                    if (dx > slop && dx > abs(event.y - startY)) {
+                        dragging = true
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { startX = event.x; startY = event.y; dragging = false }
+                MotionEvent.ACTION_MOVE -> if (abs(event.x - startX) > slop && abs(event.x - startX) > abs(event.y - startY)) dragging = true
+                MotionEvent.ACTION_UP -> {
+                    if (dragging && abs(event.x - startX) >= maxOf(slop * 2f, dp(24).toFloat()))
+                        changePage(if (event.x < startX) 1 else -1)
+                    dragging = false
+                }
+                MotionEvent.ACTION_CANCEL -> dragging = false
+            }
+            return true
+        }
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            info.isScrollable = toolPages.size > 1
+            if (page > 0) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            if (page < toolPages.lastIndex) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean =
+            when (action) {
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> changePage(1)
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> changePage(-1)
+                else -> super.performAccessibilityAction(action, arguments)
+            }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            if (toolPages.size < 2) return
+            val palette = theme ?: return
+            val step = dp(8).toFloat()
+            for (index in toolPages.indices) {
+                dots.color = if (index == page) palette.accent else palette.border
+                canvas.drawCircle(width / 2f + (index - (toolPages.size - 1) / 2f) * step,
+                    height - dp(3).toFloat(), dp(1).coerceAtLeast(1).toFloat(), dots)
+            }
+        }
     }
 
     private class Cell(context: Context) : TextView(context) {
