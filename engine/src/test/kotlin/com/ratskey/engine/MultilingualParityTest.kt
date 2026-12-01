@@ -39,12 +39,21 @@ class MultilingualParityTest {
                 "es_150k" to listOf("que", "los", "por", "más", "hola"),
                 "it_100k" to listOf("che", "non", "per", "più", "ciao"),
                 "ar_frequency" to listOf("من", "في", "هذا", "كان", "على"),
+                "hu_frequency" to listOf("szia", "és", "magyar", "köszönöm", "jó"),
             )
         for ((filename, words) in cases) {
             val arabic = filename.startsWith("ar")
             val mapping =
                 if (arabic) CharacterMapping.custom(1569, arabicTokens) else CharacterMapping.LATIN
-            val geometry = geometry(if (arabic) arabicRows else latinRows)
+            val rows =
+                when {
+                    arabic -> arabicRows
+                    filename.startsWith("de") || filename.startsWith("hu") ->
+                        listOf("qwertzuiop", "asdfghjkl", "yxcvbnm")
+                    filename.startsWith("fr") -> listOf("azertyuiop", "qsdfghjklm", "wxcvbn")
+                    else -> latinRows
+                }
+            val geometry = geometry(rows)
             val referenceGeometry =
                 ReferenceKeyboard(geometry.keys.map { ReferenceKeyboard.Key(it) })
             val rules = LanguageRules(mapping)

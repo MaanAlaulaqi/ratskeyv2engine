@@ -21,14 +21,30 @@ import com.ratskey.v2.ui.SetupActivity
 /** Native instrumentation smoke test, requiring a dedicated emulator with this IME selected. */
 class SwipeInstrumentation : Instrumentation() {
     private val report = StringBuilder()
+    private var languageAuditOnly = false
+    private var languageLiveOnly = false
+    private var toolbarAuditOnly = false
+    private var fieldAuditOnly = false
+    private var pickerAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        languageAuditOnly = arguments?.getString("languageAuditOnly") == "true"
+        languageLiveOnly = arguments?.getString("languageLiveOnly") == "true"
+        toolbarAuditOnly = arguments?.getString("toolbarAuditOnly") == "true"
+        fieldAuditOnly = arguments?.getString("fieldAuditOnly") == "true"
+        pickerAuditOnly = arguments?.getString("pickerAuditOnly") == "true"
         start()
     }
 
     override fun onStart() {
         try {
+            LanguageAudit.run(targetContext, report)
+            runLayoutPreferenceAudit()
+            if (languageAuditOnly) {
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             val automation = uiAutomation
             val info = automation.serviceInfo
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
@@ -37,11 +53,32 @@ class SwipeInstrumentation : Instrumentation() {
                 .getSharedPreferences("keyboard_preferences", 0)
                 .edit()
                 .putString("language", "en")
-                .putString("layout", "default")
+                .putString("layout_en", "default")
                 .putBoolean("auto_cap", false)
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
+            if (languageLiveOnly || toolbarAuditOnly || fieldAuditOnly || pickerAuditOnly) {
+                val activity =
+                    startActivitySync(
+                        Intent(targetContext, SetupActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                        as SetupActivity
+                val normal = activity.findViewById<EditText>(android.R.id.input)
+                focus(activity, normal)
+                if (pickerAuditOnly) {
+                    runPickerAudit(normal)
+                } else if (fieldAuditOnly) {
+                    runFieldAudit(activity, normal)
+                } else if (toolbarAuditOnly) {
+                    runToolbarAudit(normal)
+                    runTypographyAudit(activity)
+                } else runLiveLanguageAudit(normal)
+                runOnMainSync { activity.finish() }
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             val themeStore = com.ratskey.v2.data.ThemeStore(targetContext)
             val activeTheme = themeStore.active()
             val testName = "Emulator profile " + SystemClock.uptimeMillis()
@@ -191,6 +228,8 @@ class SwipeInstrumentation : Instrumentation() {
             val normal = activity.findViewById<EditText>(android.R.id.input)
             val password = activity.findViewById<EditText>(android.R.id.edit)
             focus(activity, normal)
+            runToolbarAudit(normal)
+            runLiveLanguageAudit(normal)
             val keyboard = waitForKeyboard()
             report.appendLine("Keyboard bounds: $keyboard")
             // Dictionary snapshots load asynchronously on a cold process. Start recognition
@@ -286,6 +325,12 @@ class SwipeInstrumentation : Instrumentation() {
                 throw e
             }
             report.appendLine("PASS simultaneous two-pointer recognition: $expected")
+            await("ranked display bar with fixed menu") {
+                findCandidate(expected) != null && findCandidate("☰") != null &&
+                    findCandidate("Copy") == null
+            }
+            screenshot("candidate-strip")
+            report.appendLine("PASS ranked candidate strip replaces idle tools and retains menu")
             val alternative = ranked.firstOrNull { it.word != expected }?.word
             if (alternative != null) {
                 await("visible alternative '$alternative'") {
@@ -599,6 +644,7 @@ class SwipeInstrumentation : Instrumentation() {
                 if (label == "Layout · Language default") screenshot("keyboard-tools")
                 choosePopup(label)
             }
+            val sharedSelection = com.ratskey.v2.layout.KeyboardSelection(settings, layouts)
             menuChoice("Layout · Language default")
             choosePopup("QWERTZ")
             SystemClock.sleep(300)
@@ -707,7 +753,6 @@ class SwipeInstrumentation : Instrumentation() {
             await("language menu returns to English") { text(normal) == "a" }
             report.appendLine("PASS language menu switches to Arabic and back to English")
             setEditor("")
-            val sharedSelection = com.ratskey.v2.layout.KeyboardSelection(settings, layouts)
             runOnMainSync { sharedSelection.selectLayout("dvorak") }
             SystemClock.sleep(300)
             val dBoard = waitForKeyboard()
@@ -1114,6 +1159,457 @@ class SwipeInstrumentation : Instrumentation() {
                 },
             )
         }
+    }
+
+    private fun runPickerAudit(normal: EditText) {
+        val preferences = targetContext.getSharedPreferences("emotes", 0)
+        val old = preferences.getStringSet("custom", emptySet()).orEmpty().toSet()
+        val samples = (0..170).map { "Scroll test %03d".format(it) }.toSet()
+        preferences.edit().putStringSet("custom", samples).commit()
+        fun click(label: String) {
+            await("picker control $label") {
+                findCandidate(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+        }
+        fun grid(): AccessibilityNodeInfo? {
+            fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                if (node.className?.toString() == "android.widget.GridView") return node
+                for (i in 0 until node.childCount) node.getChild(i)?.let { find(it)?.let { return it } }
+                return null
+            }
+            return uiAutomation.windows.mapNotNull { it.root }.firstNotNullOfOrNull(::find)
+        }
+        fun visibleText(): List<String> {
+            val g = grid() ?: return emptyList()
+            return (0 until g.childCount).mapNotNull { g.getChild(it)?.text?.toString() }
+        }
+        fun beyondFirstBatch(label: String, later: Set<String>) {
+            await("$label grid loads") { grid()?.childCount ?: 0 > 0 }
+            check(findCandidate("‹") == null && findCandidate("›") == null)
+            repeat(180) {
+                if (visibleText().any { it in later }) return
+                val g = grid() ?: error("Missing $label grid")
+                g.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                SystemClock.sleep(420)
+            }
+            error("$label never reached later results; visible: ${visibleText()}")
+        }
+        try {
+            click("☺ Emoji")
+            await("emoji catalog") { pickerHas("grinning face") }
+            val catalog = com.ratskey.v2.data.SymbolCatalog(targetContext)
+            catalog.use {
+                val later = it.emojiPage("", null, 144, 144).map { entry -> entry.text }.toSet()
+                beyondFirstBatch("Emoji", later)
+                report.appendLine("PASS continuously scrolls Emoji beyond 144 entries")
+                screenshot("emoji-continuous")
+                click("Unicode")
+                await("Unicode Math") { findCandidate("Math") != null }
+                val math = it.unicodePage("", "block:Mathematical Operators", 144, 144)
+                beyondFirstBatch("Unicode", math.map { entry -> entry.text }.toSet())
+                report.appendLine("PASS continuously scrolls Unicode beyond 144 entries")
+                screenshot("unicode-continuous")
+                click("All")
+                await("Unicode filter resets to first entries") {
+                    val first = it.unicodePage("", "all", 0, 20).map { entry -> entry.text }.toSet()
+                    visibleText().any { text -> text in first }
+                }
+                report.appendLine("PASS Unicode filter resets the continuous grid")
+            }
+            click("Emotes")
+            beyondFirstBatch("Emotes", samples.filter { it >= "Scroll test 145" }.toSet())
+            report.appendLine("PASS continuously scrolls Emotes beyond 144 entries")
+            screenshot("emotes-continuous")
+            check(text(normal).isEmpty())
+            report.appendLine("PASS browsing and switching picker tabs never inserts text")
+            val g = grid() ?: error("Missing emote grid")
+            val later = (0 until g.childCount).mapNotNull { g.getChild(it) }
+                .first { it.text?.toString()?.let { value -> value.startsWith("Scroll test ") && value >= "Scroll test 145" } == true }
+            val value = later.text.toString()
+            val bounds = Rect()
+            later.getBoundsInScreen(bounds)
+            tap(bounds.exactCenterX(), bounds.exactCenterY())
+            await("later emote inserts") { text(normal) == value }
+            click("×")
+            waitForKeyboard()
+            report.appendLine("PASS entry beyond original page inserts into host editor")
+        } finally {
+            preferences.edit().putStringSet("custom", old).commit()
+        }
+    }
+
+    private fun runFieldAudit(activity: SetupActivity, normal: EditText) {
+        val input = android.text.InputType.TYPE_CLASS_TEXT
+        val originalType = normal.inputType
+        fun setField(variation: Int) {
+            runOnMainSync {
+                normal.setText("")
+                normal.setRawInputType(input or variation)
+                activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            }
+            SystemClock.sleep(600)
+        }
+        val layouts = LayoutRepository(targetContext)
+        val lang = layouts.language("en")
+        fun point(code: Int): Pair<Float, Float> {
+            val board = waitForKeyboard()
+            val layout = layouts.build(lang.layout, board.width(), board.height() / 4)
+            val key = layout.keys.first { it.spec.code == code }.geometry
+            return (board.left + key.x + key.width / 2f) to (board.top + key.y + key.height / 2f)
+        }
+        fun press(code: Int) {
+            val p = point(code)
+            tap(p.first, p.second)
+        }
+        fun holdPeriod() {
+            val p = point(46)
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to p))
+            SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 200L)
+            inject(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to p))
+            SystemClock.sleep(150)
+        }
+        fun swipeCat() {
+            val c = point('c'.code)
+            val a = point('a'.code)
+            val t = point('t'.code)
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to c))
+            SystemClock.sleep(35)
+            inject(time, time + 35, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to c, 1 to a))
+            SystemClock.sleep(20)
+            inject(time, time + 55, MotionEvent.ACTION_MOVE, listOf(0 to midpoint(c, t), 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 80, MotionEvent.ACTION_MOVE, listOf(0 to t, 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 105, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(0 to t, 1 to a))
+            SystemClock.sleep(25)
+            inject(time, time + 130, MotionEvent.ACTION_UP, listOf(0 to t))
+        }
+        try {
+            setField(android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+            await("recognition ready in no-suggestions field") { findCandidate("☺ Emoji") != null }
+            swipeCat()
+            await("no-suggestions field recognizes cat") { text(normal) == "cat" }
+            check(findCandidate("cat") == null)
+            check(findCandidate("Copy") != null)
+            report.appendLine("PASS no-suggestions text retains two-finger recognition without candidates")
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(250)
+            for (c in "teh ") press(c.code)
+            await("no-suggestions field does not correct taps") { text(normal) == "teh " }
+            report.appendLine("PASS no-suggestions manual typing does not autocorrect")
+            for (variation in listOf(android.text.InputType.TYPE_TEXT_VARIATION_URI,
+                android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                android.text.InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)) {
+                setField(variation)
+                await("address toolbar") { findCandidate("Copy") != null }
+                press('a'.code)
+                holdPeriod()
+                val isUrl = variation == android.text.InputType.TYPE_TEXT_VARIATION_URI
+                val expected = if (isUrl) "a.com" else "a."
+                await("appropriate address period hold") { text(normal) == expected }
+                press(46)
+                await("address regular period") { text(normal) == "$expected." }
+                if (isUrl) screenshot("address-mode")
+            }
+            report.appendLine("PASS URI alone uses .com hold; email and web-email preserve literal period")
+            setField(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
+            await("password toolbar") { findCandidate("Paste") != null && findCandidate("Copy") == null }
+            press('a'.code)
+            holdPeriod()
+            await("password period remains literal") { text(normal) == "a." }
+            press(32)
+            press(32)
+            await("password spaces remain literal") { text(normal) == "a.  " }
+            report.appendLine("PASS true password remains literal, no .com shortcut or copy")
+            setField(android.text.InputType.TYPE_TEXT_VARIATION_NORMAL)
+            await("normal toolbar") { findCandidate("☺ Emoji") != null }
+            swipeCat()
+            await("normal recognition restored") { text(normal) == "cat" && findCandidate("cat") != null }
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(300)
+            val period = point(46)
+            val time = SystemClock.uptimeMillis()
+            inject(time, time, MotionEvent.ACTION_DOWN, listOf(0 to period))
+            SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 200L)
+            val left = (period.first - 100f) to period.second
+            inject(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to left))
+            SystemClock.sleep(100)
+            inject(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to left))
+            await("ordinary punctuation wheel chooses comma") { text(normal) == "," }
+            report.appendLine("PASS ordinary text restores recognition, suggestions and punctuation wheel after password")
+        } finally {
+            runOnMainSync {
+                normal.setText("")
+                normal.setRawInputType(originalType)
+                activity.getSystemService(InputMethodManager::class.java).restartInput(normal)
+            }
+        }
+    }
+
+    private fun runLayoutPreferenceAudit() {
+        val prefs = targetContext.getSharedPreferences("layout_preference_audit", 0)
+        prefs.edit().clear().putString("layout", "dvorak").commit()
+        try {
+            val layouts = LayoutRepository(targetContext)
+            val selection = com.ratskey.v2.layout.KeyboardSelection(prefs, layouts)
+            check(selection.current().layout == "default")
+            selection.selectLayout("dvorak")
+            selection.selectLanguage(layouts.language("fr"))
+            check(selection.current().layout == "default")
+            check(layouts.names(selection.current().language, selection.current().layout).first == "kbd_azerty_fr")
+            selection.selectLayout("qwertz")
+            selection.selectLanguage(layouts.language("de"))
+            check(selection.current().layout == "default")
+            check(layouts.names(selection.current().language, selection.current().layout).first == "kbd_qwertz_de")
+            selection.selectLanguage(layouts.language("ar"))
+            selection.selectLayout("dvorak")
+            check(selection.current().layout == "default")
+            selection.selectLanguage(layouts.language("en"))
+            val reopened = com.ratskey.v2.layout.KeyboardSelection(prefs, layouts)
+            check(reopened.current().layout == "dvorak")
+            reopened.selectLanguage(layouts.language("fr"))
+            check(reopened.current().layout == "qwertz")
+            report.appendLine("PASS native first-use layout and independent remembered language preferences")
+            val alternate = layouts.build("kbd_alt", 400, 60).keys
+            check(alternate.none { it.spec.code == -200 })
+            check(alternate.first { it.spec.code == 32 }.spec.width == .4)
+            report.appendLine("PASS unused microphone removed and spacebar expanded")
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
+    private fun runTypographyAudit(activity: SetupActivity) {
+        val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
+        val original = com.ratskey.v2.ui.KeyboardTypography.read(prefs)
+        fun nodes(): Sequence<AccessibilityNodeInfo> {
+            fun walk(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+                yield(node)
+                for (i in 0 until node.childCount) node.getChild(i)?.let { yieldAll(walk(it)) }
+            }
+            return uiAutomation.windows.asSequence().mapNotNull { it.root }.flatMap { walk(it) }
+        }
+        try {
+            runOnMainSync {
+                activity.getSystemService(InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
+                fun find(view: android.view.View): android.widget.Button? {
+                    if (view is android.widget.Button && view.text.startsWith("Keyboard text size")) return view
+                    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                        find(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                check(find(activity.window.decorView)?.performClick() == true)
+            }
+            await("key size slider") {
+                nodes().firstOrNull { it.contentDescription?.toString() == "Key labels" }
+                    ?.performAction(
+                        AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                        Bundle().apply {
+                            putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 10f)
+                        },
+                    ) == true
+            }
+            SystemClock.sleep(200)
+            screenshot("typography")
+            await("apply text sizes") {
+                nodes().firstOrNull { it.isClickable && it.text?.toString()?.equals("Apply", true) == true }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            await("saved typography") { com.ratskey.v2.ui.KeyboardTypography.read(prefs).keySp == 24 }
+            report.appendLine("PASS typography dialog adjusts and saves key text size")
+        } finally {
+            original.write(prefs)
+        }
+    }
+
+    private fun runToolbarAudit(normal: EditText) {
+        val board = waitForKeyboard()
+        await("idle toolbar") {
+            listOf("☺ Emoji", "Copy", "Paste", "☰").all { findCandidate(it) != null }
+        }
+        screenshot("idle-toolbar")
+        report.appendLine("PASS separate idle emoji, copy, paste and fixed menu")
+        val layouts = LayoutRepository(targetContext)
+        val layout = layouts.build(layouts.language("en").layout, board.width(), board.height() / 4)
+        fun hit(code: Int) {
+            val key = layout.keys.first { it.spec.code == code }.geometry
+            tap(board.left + key.x + key.width / 2f, board.top + key.y + key.height / 2f)
+        }
+        fun shiftState(value: String) = uiAutomation.windows
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            .mapNotNull { it.root }
+            .any { findKeyboard(it)?.stateDescription?.toString() == value }
+        await("lowercase shift") { shiftState("Lowercase") }
+        SystemClock.sleep(200)
+        screenshot("shift-off")
+        hit(-1)
+        await("single shift") { shiftState("Shift on") }
+        SystemClock.sleep(200)
+        screenshot("shift-once")
+        hit('a'.code)
+        await("single capital consumed") { text(normal) == "A" && shiftState("Lowercase") }
+        runOnMainSync { normal.setText("") }
+        SystemClock.sleep(450)
+        hit(-1)
+        hit(-1)
+        await("caps lock") { shiftState("Caps lock on") }
+        SystemClock.sleep(200)
+        screenshot("shift-locked")
+        hit('a'.code)
+        hit('b'.code)
+        await("persistent caps lock") { text(normal) == "AB" && shiftState("Caps lock on") }
+        hit(-1)
+        await("caps lock off") { shiftState("Lowercase") }
+        runOnMainSync { normal.setText("") }
+        SystemClock.sleep(450)
+        report.appendLine("PASS lowercase, single shift, persistent caps lock and unlock")
+    }
+
+    private fun runLiveLanguageAudit(normal: EditText) {
+        val settings = targetContext.getSharedPreferences("keyboard_preferences", 0)
+        val layouts = LayoutRepository(targetContext)
+        val lang = layouts.language("en")
+        val sharedSelection = com.ratskey.v2.layout.KeyboardSelection(settings, layouts)
+        fun setEditor(value: String) {
+            runOnMainSync {
+                normal.setText(value)
+                normal.setSelection(value.length)
+            }
+            SystemClock.sleep(250)
+        }
+        fun choosePopup(label: String) {
+            await("popup choice $label") {
+                uiAutomation.windows
+                    .asSequence()
+                    .mapNotNull { it.root }
+                    .flatMap { it.findAccessibilityNodeInfosByText(label).asSequence() }
+                    .firstOrNull { it.text?.toString() == label && it.isClickable }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+        }
+        fun menuChoice(label: String) {
+            await("keyboard menu available") {
+                findCandidate("☰")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            choosePopup(label)
+        }
+        var activeLanguage = lang
+        for ((code, word) in LanguageAudit.fixtures.filterKeys { it != "en" }) {
+            setEditor("")
+            val requested = layouts.language(code)
+            menuChoice("Language · ${activeLanguage.name}")
+            choosePopup(requested.name)
+            await("selected ${requested.name}") { sharedSelection.current().language.code == code }
+            runOnMainSync { sharedSelection.selectLayout("default") }
+            await("dictionary ready for ${requested.name}") { findCandidate("☺ Emoji") != null }
+            val board = waitForKeyboard()
+            val display =
+                layouts.build(
+                    requested.layout,
+                    board.width(),
+                    board.height() / layouts.rowCount(requested.layout),
+                )
+            fun position(c: Char): Pair<Float, Float> {
+                val key = display.keys.first { it.spec.code == c.code }.geometry
+                return (board.left + key.x + key.width / 2f) to
+                    (board.top + key.y + key.height / 2f)
+            }
+            val left = word.filterIndexed { i, _ -> i % 2 == 0 }.map(::position)
+            val right = word.filterIndexed { i, _ -> i % 2 == 1 }.map(::position)
+            fun at(path: List<Pair<Float, Float>>, i: Int) = path[i.coerceAtMost(path.lastIndex)]
+            val start = SystemClock.uptimeMillis()
+            inject(start, start, MotionEvent.ACTION_DOWN, listOf(0 to left.first()))
+            SystemClock.sleep(25)
+            inject(
+                start,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(0 to left.first(), 1 to right.first()),
+            )
+            for (i in 1 until maxOf(left.size, right.size)) {
+                fun lerp(p: Pair<Float, Float>, q: Pair<Float, Float>, f: Float) =
+                    (p.first + (q.first - p.first) * f) to (p.second + (q.second - p.second) * f)
+                val a = at(left, i - 1)
+                val b = at(left, i)
+                val c = at(right, i - 1)
+                val d = at(right, i)
+                val distance =
+                    maxOf(
+                        kotlin.math.hypot(b.first - a.first, b.second - a.second),
+                        kotlin.math.hypot(d.first - c.first, d.second - c.second),
+                    )
+                val steps = kotlin.math.ceil(distance / 60f).toInt().coerceAtLeast(2)
+                for (step in 1..steps) {
+                    val f = step.toFloat() / steps
+                    SystemClock.sleep(12)
+                    inject(
+                        start,
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_MOVE,
+                        listOf(0 to lerp(a, b, f), 1 to lerp(c, d, f)),
+                    )
+                }
+            }
+            SystemClock.sleep(25)
+            inject(
+                start,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(0 to left.last(), 1 to right.last()),
+            )
+            SystemClock.sleep(20)
+            inject(
+                start,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP,
+                listOf(0 to left.last()),
+            )
+            try {
+                await("live ${requested.name} swipe $word") {
+                    text(normal) == word ||
+                        findCandidate(word)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ==
+                            true
+                }
+                await("live ${requested.name} word committed") { text(normal) == word }
+            } catch (e: Throwable) {
+                report.appendLine("Actual $code swipe: '${text(normal)}'")
+                screenshot("language-$code-failure")
+                throw e
+            }
+            report.appendLine("PASS live language $code: switched and recognized '$word'")
+            if (code == "fr") {
+                setEditor("")
+                "l'amour "
+                    .forEach { c ->
+                        val p = position(c)
+                        tap(p.first, p.second)
+                    }
+                await("French elision remains literal") { text(normal) == "l'amour " }
+                report.appendLine("PASS French apostrophe stays inside typed contraction")
+            }
+            activeLanguage = requested
+        }
+        setEditor("")
+        menuChoice("Language · ${activeLanguage.name}")
+        choosePopup(lang.name)
+        await("English dictionary ready after language roundtrip") {
+            findCandidate("☺ Emoji") != null
+        }
+        setEditor("")
+        val restoredBoard = waitForKeyboard()
+        val restored = layouts.build(lang.layout, restoredBoard.width(), restoredBoard.height() / 4)
+        val aKey = restored.keys.first { it.spec.code == 'a'.code }.geometry
+        tap(
+            restoredBoard.left + aKey.x + aKey.width / 2f,
+            restoredBoard.top + aKey.y + aKey.height / 2f,
+        )
+        await("English restored after all language switches") { text(normal) == "a" }
+        report.appendLine("PASS all advertised languages switch live and return to English")
+        setEditor("")
     }
 
     private fun focus(activity: Activity, edit: EditText) {

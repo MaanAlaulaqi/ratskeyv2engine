@@ -31,9 +31,9 @@ the app targets API 35.
 - One- and two-finger recognition, ranked selectable candidates, manual key input,
   symbol/number/phone pages, Shift, delete, spacebar cursor navigation, language switching.
 - English, Arabic, German, Spanish, French and Italian ranked dictionaries imported byte-for-byte.
-  Hungarian layout is retained; the upstream project did not include a Hungarian main dictionary.
+  Hungarian uses a 49,216-word ranked lexicon derived from FrequencyWords (CC BY-SA 4.0); see the bundled dictionary notice.
 - Arabic long-press alternates and diacritics, QWERTY/QWERTZ/Dvorak layout overrides,
-  language-specific default layouts.
+  language-specific default layouts and locale-specific accent choices across Latin layout overrides.
 - Literal password and PIN mode, no suggestions or learning for password fields,
   no network permission, respect for editors requesting no personalized learning.
 - Offline emoji search, Unicode search by name/code point/Alt code/LaTeX, and text emotes.

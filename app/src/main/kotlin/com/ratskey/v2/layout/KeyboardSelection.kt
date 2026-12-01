@@ -2,7 +2,22 @@ package com.ratskey.v2.layout
 
 import android.content.SharedPreferences
 
-/** A single selection source shared by settings and the running input method. */
+internal object LayoutPreference {
+    val choices =
+        linkedMapOf(
+            "default" to "Language default",
+            "qwerty" to "QWERTY",
+            "qwertz" to "QWERTZ",
+            "dvorak" to "Dvorak",
+        )
+
+    fun key(code: String) = "layout_$code"
+
+    fun resolve(latin: Boolean, saved: String?) =
+        if (latin && saved in choices) saved!! else "default"
+}
+
+/** A single per-language selection source shared by settings and the running input method. */
 class KeyboardSelection(
     private val prefs: SharedPreferences,
     private val layouts: LayoutRepository,
@@ -11,8 +26,8 @@ class KeyboardSelection(
 
     fun current(): State {
         val language = layouts.language(prefs.getString("language", "en") ?: "en")
-        val choice = prefs.getString("layout", "default") ?: "default"
-        return State(language, if (language.latin && choice in choices) choice else "default")
+        val choice = prefs.getString(LayoutPreference.key(language.code), null)
+        return State(language, LayoutPreference.resolve(language.latin, choice))
     }
 
     fun selectLanguage(language: Language) {
@@ -21,29 +36,21 @@ class KeyboardSelection(
         prefs
             .edit()
             .putString("previous_language", current.language.code)
-            .putString("layout_${current.language.code}", current.layout)
             .putString("language", language.code)
-            .putString("layout", prefs.getString("layout_${language.code}", "default"))
             .apply()
     }
 
     fun selectLayout(choice: String) {
         val state = current()
         if (choice !in choices || !state.language.latin) return
-        prefs
-            .edit()
-            .putString("layout", choice)
-            .putString("layout_${state.language.code}", choice)
-            .apply()
+        prefs.edit().putString(LayoutPreference.key(state.language.code), choice).apply()
     }
 
     companion object {
-        val choices =
-            linkedMapOf(
-                "default" to "Language default",
-                "qwerty" to "QWERTY",
-                "qwertz" to "QWERTZ",
-                "dvorak" to "Dvorak",
-            )
+        val choices
+            get() = LayoutPreference.choices
+
+        fun isSelectionPreference(key: String?) =
+            key == "language" || key?.startsWith("layout_") == true
     }
 }

@@ -16,7 +16,7 @@ data class Language(
     val latin: Boolean,
     val layout: String,
     val alpha: String,
-    val dictionary: String?,
+    val dictionary: String,
     val rules: LanguageRules,
     val nonletters: Set<Char>,
 )
@@ -59,7 +59,14 @@ class LayoutRepository(context: Context) {
                     val mapping =
                         value.optJSONObject("mapping")?.let {
                             CharacterMapping.custom(it.getInt("offset"), it.getString("chars"))
-                        } ?: CharacterMapping.LATIN
+                        }
+                            ?: when (code) {
+                                "fr" ->
+                                    CharacterMapping.LATIN.withAliases(
+                                        mapOf('œ' to 'o', 'Œ' to 'o', 'æ' to 'a', 'Æ' to 'a')
+                                    )
+                                else -> CharacterMapping.LATIN
+                            }
                     val prefixes =
                         value.getJSONObject("prefixes").let { p ->
                             p.keys().asSequence().associate { it.first() to p.getString(it) }
@@ -79,8 +86,10 @@ class LayoutRepository(context: Context) {
                         value.getBoolean("latin"),
                         value.getString("layout"),
                         value.getString("alpha"),
-                        if (value.isNull("dictionary")) null else value.getString("dictionary"),
-                        LanguageRules(mapping, prefixes),
+                        value.getString("dictionary").also {
+                            require(it.endsWith(".dic")) { "Missing dictionary for $code" }
+                        },
+                        LanguageRules(mapping, prefixes, java.util.Locale.forLanguageTag(code)),
                         nonletters,
                     )
                 }

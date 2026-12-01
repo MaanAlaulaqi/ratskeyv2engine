@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.GridView
@@ -20,8 +21,9 @@ import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.SymbolCatalog
 import com.ratskey.v2.data.SymbolEntry
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
-/** A separate, paged offline picker. Its search pad never writes into the host editor. */
+/** A continuous, incrementally loaded offline picker. Search never writes into the host editor. */
 class SymbolPicker(
     context: Context,
     initialMode: String,
@@ -35,13 +37,13 @@ class SymbolPicker(
     private val preference = context.getSharedPreferences("emotes", Context.MODE_PRIVATE)
     private var mode = initialMode
     private var query = ""
-    private var offset = 0
     private var group: Int? = null
     private var filter = "block:Mathematical Operators"
-    private var version = 0
     private var closed = false
-    private var entries = emptyList<SymbolEntry>()
-    private val count = 144
+    private val results = IncrementalResults<SymbolEntry>(144)
+    private var fetchTask: Future<*>? = null
+    private lateinit var adapter: BaseAdapter
+    private val entries get() = results.items
     private lateinit var title: TextView
     private lateinit var grid: GridView
     private lateinit var pad: LinearLayout
@@ -64,9 +66,6 @@ class SymbolPicker(
                     if (mode != value) {
                         mode = value
                         query = ""
-                        offset = 0
-                        entries = emptyList()
-                        grid.adapter = null
                         updateTabs()
                         rebuildFilters()
                         load()
@@ -93,20 +92,6 @@ class SymbolPicker(
                 pad.visibility = if (pad.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         )
-        tools.addView(
-            button("‹") {
-                offset = (offset - count).coerceAtLeast(0)
-                load()
-            }
-        )
-        tools.addView(
-            button("›") {
-                if (entries.size >= count) {
-                    offset += count
-                    load()
-                }
-            }
-        )
         addView(tools, LayoutParams(-1, dp(48)))
         filters = row()
         addView(
@@ -119,7 +104,7 @@ class SymbolPicker(
         grid =
             GridView(context).apply {
                 numColumns = GridView.AUTO_FIT
-                columnWidth = dp(56)
+                columnWidth = dp(104)
                 stretchMode = GridView.STRETCH_COLUMN_WIDTH
                 horizontalSpacing = dp(4)
                 verticalSpacing = dp(4)
@@ -132,16 +117,56 @@ class SymbolPicker(
                     val entry =
                         entries.getOrNull(position) ?: return@setOnItemLongClickListener false
                     if (mode == "unicode") {
+                        val requestedMode = mode
+                        val requestedQuery = query
+                        val requestedFilter = filter
                         worker.execute {
                             val description =
                                 runCatching { catalog.details(entry) }
                                     .getOrDefault(entry.description)
-                            main.post { if (!closed) title.text = description.replace("\n", " · ") }
+                            main.post {
+                                if (!closed && mode == requestedMode && query == requestedQuery &&
+                                    filter == requestedFilter && entry in entries
+                                ) title.text = description.replace("\n", " · ")
+                            }
                         }
                     } else title.text = entry.description
                     true
                 }
             }
+        adapter =
+            object : BaseAdapter() {
+                override fun getCount() = entries.size
+                override fun getItem(position: Int) = entries[position]
+                override fun getItemId(position: Int) = position.toLong()
+                override fun hasStableIds() = true
+
+                override fun getView(position: Int, old: View?, parent: ViewGroup?): View {
+                    val t = (old as? TextView) ?: TextView(context)
+                    val entry = entries[position]
+                    t.text = entry.text
+                    t.contentDescription = entry.description
+                    t.gravity = Gravity.CENTER
+                    t.maxLines = if (mode == "emotes") 2 else 1
+                    t.textSize = if (mode == "emotes") 34f else 58f
+                    t.typeface = if (mode == "emoji") emojiFont else Typeface.DEFAULT
+                    t.setTextColor(theme.text)
+                    if (old == null) t.background = controlSurface(theme.key)
+                    t.layoutParams = AbsListView.LayoutParams(-1, dp(104))
+                    return t
+                }
+            }
+        grid.adapter = adapter
+        grid.setOnScrollListener(
+            object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView, scrollState: Int) {}
+
+                override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                    // Fetch ahead of the visible rows; never reset the adapter or jump to the top.
+                    if (visible > 0 && total > 0 && first + visible + 36 >= total) fetchMore()
+                }
+            }
+        )
         addView(grid, LayoutParams(-1, 0, 1f))
         pad =
             LinearLayout(context).apply {
@@ -209,7 +234,6 @@ class SymbolPicker(
             for (c in chars) line.addView(
                 button(c.toString()) {
                     query += c
-                    offset = 0
                     load()
                 },
                 LayoutParams(0, dp(42), 1f),
@@ -226,7 +250,6 @@ class SymbolPicker(
         controls.addView(
             button("Space") {
                 query += " "
-                offset = 0
                 load()
             },
             LayoutParams(0, dp(44), 1f),
@@ -234,21 +257,18 @@ class SymbolPicker(
         controls.addView(
             button("⌫") {
                 if (query.isNotEmpty()) query = query.dropLast(1)
-                offset = 0
                 load()
             }
         )
         controls.addView(
             button("Clear") {
                 query = ""
-                offset = 0
                 load()
             }
         )
         controls.addView(
             button("Done") {
                 pad.visibility = View.GONE
-                load()
             }
         )
         pad.addView(controls, LayoutParams(-1, dp(44)))
@@ -261,7 +281,6 @@ class SymbolPicker(
                 filters.addView(
                     button("All") {
                         group = null
-                        offset = 0
                         load()
                     }
                 )
@@ -281,7 +300,6 @@ class SymbolPicker(
                         filters.addView(
                             button(label) {
                                 group = index
-                                offset = 0
                                 load()
                             }
                         )
@@ -299,7 +317,6 @@ class SymbolPicker(
                             button(label) {
                                 filter = value
                                 query = ""
-                                offset = 0
                                 load()
                             }
                         )
@@ -309,7 +326,7 @@ class SymbolPicker(
                         worker.execute {
                             val blocks = runCatching { catalog.blocks() }.getOrDefault(emptyList())
                             main.post {
-                                if (closed) return@post
+                                if (closed || mode != "unicode") return@post
                                 filters.removeAllViews()
                                 filters.addView(button("Back") { rebuildFilters() })
                                 blocks.forEach { block ->
@@ -317,7 +334,6 @@ class SymbolPicker(
                                         button(block) {
                                             filter = "block:$block"
                                             query = ""
-                                            offset = 0
                                             load()
                                             rebuildFilters()
                                         }
@@ -340,7 +356,6 @@ class SymbolPicker(
                             values.add(query)
                             preference.edit().putStringSet("custom", values).apply()
                             query = ""
-                            offset = 0
                             load()
                         }
                     }
@@ -350,63 +365,56 @@ class SymbolPicker(
 
     private fun load() {
         if (closed) return
-        val request = ++version
+        fetchTask?.cancel(false)
+        results.reset()
+        grid.columnWidth = dp(if (mode == "emotes") 240 else 104)
+        // Mark the next request pending before layout callbacks can attempt another fetch.
+        fetchMore()
+        adapter.notifyDataSetChanged()
+        grid.setSelection(0)
+    }
+
+    private fun fetchMore() {
+        if (closed) return
+        val request = results.next() ?: return
         val q = query
-        val page = offset
         val selected = mode
         val g = group
         val f = filter
-        val heading = if (query.isEmpty()) mode.replaceFirstChar { it.uppercase() } else query
-        title.text = if (grid.adapter == null) "$heading · Loading…" else heading
-        worker.execute {
+        val heading = if (q.isEmpty()) mode.replaceFirstChar { it.uppercase() } else q
+        if (request.offset == 0) title.text = "$heading · Loading…"
+        fetchTask = worker.submit {
             val result =
                 runCatching {
-                        when (selected) {
-                            "emoji" -> catalog.emojiPage(q, g, page, count)
-                            "unicode" -> catalog.unicodePage(q, f, page, count)
-                            else ->
-                                (listOf(
-                                        "(◕‿◕)",
-                                        "¯\\_(ツ)_/¯",
-                                        "(╯°□°）╯︵ ┻━┻",
-                                        "ʕ•ᴥ•ʔ",
-                                        "(ง •̀_•́)ง",
-                                    ) + preference.getStringSet("custom", emptySet()).orEmpty())
-                                    .distinct()
-                                    .filter { q.isEmpty() || q in it }
-                                    .drop(page)
-                                    .take(count)
-                                    .map { SymbolEntry(it, "Text emote") }
-                        }
+                    when (selected) {
+                        "emoji" -> catalog.emojiPage(q, g, request.offset, request.count)
+                        "unicode" -> catalog.unicodePage(q, f, request.offset, request.count)
+                        else ->
+                            (listOf(
+                                    "(◕‿◕)",
+                                    "¯\\_(ツ)_/¯",
+                                    "(╯°□°）╯︵ ┻━┻",
+                                    "ʕ•ᴥ•ʔ",
+                                    "(ง •̀_•́)ง",
+                                ) + preference.getStringSet("custom", emptySet()).orEmpty().sorted())
+                                .distinct()
+                                .filter { q.isEmpty() || q in it }
+                                .drop(request.offset)
+                                .take(request.count)
+                                .map { SymbolEntry(it, "Text emote") }
                     }
-                    .getOrDefault(emptyList())
+                }
             main.post {
-                if (closed || request != version) return@post
-                entries = result
-                title.text = if (result.isEmpty()) "$heading · No results" else heading
-                grid.columnWidth = dp(if (selected == "emotes") 120 else 56)
-                grid.adapter =
-                    object : BaseAdapter() {
-                        override fun getCount() = entries.size
-
-                        override fun getItem(position: Int) = entries[position]
-
-                        override fun getItemId(position: Int) = position.toLong()
-
-                        override fun getView(position: Int, old: View?, parent: ViewGroup?): View {
-                            val t = (old as? TextView) ?: TextView(context)
-                            val entry = entries[position]
-                            t.text = entry.text
-                            t.contentDescription = entry.description
-                            t.gravity = Gravity.CENTER
-                            t.textSize = if (selected == "emotes") 17f else 29f
-                            t.typeface = if (selected == "emoji") emojiFont else Typeface.DEFAULT
-                            t.setTextColor(theme.text)
-                            if (old == null) t.background = controlSurface(theme.key)
-                            t.layoutParams = android.widget.AbsListView.LayoutParams(-1, dp(56))
-                            return t
+                if (closed || !results.accept(request, result.getOrDefault(emptyList()))) return@post
+                if (request.offset == 0)
+                    title.text =
+                        when {
+                            result.isFailure -> "$heading · Unavailable"
+                            entries.isEmpty() -> "$heading · No results"
+                            else -> heading
                         }
-                    }
+                else if (result.isFailure) title.text = "$heading · Unable to load more"
+                adapter.notifyDataSetChanged()
             }
         }
     }
@@ -414,7 +422,8 @@ class SymbolPicker(
     override fun close() {
         if (closed) return
         closed = true
-        version++
+        fetchTask?.cancel(false)
+        results.reset()
         worker.execute { catalog.close() }
         worker.shutdown()
     }

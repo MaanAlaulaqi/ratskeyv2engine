@@ -342,6 +342,8 @@ class ThemeManagerActivity : Activity() {
                     object : GestureKeyboardView.Events {
                         override fun capital() = false
 
+                        override fun shiftMode() = com.ratskey.v2.ime.ShiftMode.OFF
+
                         override fun canRecognize() = false
 
                         override fun onBatch(batch: TouchBatch) {}
