@@ -27,6 +27,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var fieldAuditOnly = false
     private var formattingAuditOnly = false
     private var pickerAuditOnly = false
+    private var motionReplayOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -35,12 +36,18 @@ class SwipeInstrumentation : Instrumentation() {
         toolbarAuditOnly = arguments?.getString("toolbarAuditOnly") == "true"
         fieldAuditOnly = arguments?.getString("fieldAuditOnly") == "true"
         pickerAuditOnly = arguments?.getString("pickerAuditOnly") == "true"
+        motionReplayOnly = arguments?.getString("motionReplayOnly") == "true"
         formattingAuditOnly = arguments?.getString("formattingAuditOnly") == "true"
         start()
     }
 
     override fun onStart() {
         try {
+            MotionReplayAudit.run(this, report)
+            if (motionReplayOnly) {
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             LanguageAudit.run(targetContext, report)
             runLayoutPreferenceAudit()
             if (languageAuditOnly) {
