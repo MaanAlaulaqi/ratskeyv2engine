@@ -42,6 +42,114 @@ class SwipeInstrumentation : Instrumentation() {
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
+            val themeStore = com.ratskey.v2.data.ThemeStore(targetContext)
+            val activeTheme = themeStore.active()
+            val testName = "Emulator profile " + SystemClock.uptimeMillis()
+            val renamed = "$testName renamed"
+            try {
+                themeStore.duplicate(activeTheme, testName)
+                val original = themeStore.original(testName) ?: error("Missing original palette")
+                val edit =
+                    themeStore
+                        .active()
+                        .copy(
+                            deckFill =
+                                com.ratskey.v2.data.ThemeFill(
+                                    com.ratskey.v2.data.FillMode.RADIAL,
+                                    colors = listOf(0xff112233.toInt(), 0x66123456),
+                                    positions = listOf(0, 100),
+                                ),
+                            keyFill =
+                                com.ratskey.v2.data
+                                    .ThemeFill(com.ratskey.v2.data.FillMode.LINEAR, true, 35)
+                                    .addStop(),
+                            pressed = 0xff0088aa.toInt(),
+                        )
+                themeStore.save(edit)
+                check(com.ratskey.v2.data.ThemeStore(targetContext).active() == edit)
+                check(themeStore.original(testName) == original)
+                themeStore.rename(testName, renamed)
+                check(themeStore.active() == edit.copy(name = renamed))
+                val manager =
+                    startActivitySync(
+                        Intent(targetContext, com.ratskey.v2.ui.ThemeManagerActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                fun allNodes(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> =
+                    sequence {
+                        yield(root)
+                        for (i in 0 until root.childCount) root.getChild(i)?.let {
+                            yieldAll(allNodes(it))
+                        }
+                    }
+                fun nodes() =
+                    uiAutomation.windows
+                        .asSequence()
+                        .mapNotNull { it.root }
+                        .flatMap { allNodes(it) }
+                fun clickLabel(label: String, prefix: Boolean = false) {
+                    await("theme editor $label") {
+                        nodes()
+                            .firstOrNull { node ->
+                                node.isClickable &&
+                                    listOfNotNull(
+                                            node.text?.toString(),
+                                            node.contentDescription?.toString(),
+                                        )
+                                        .any {
+                                            if (prefix) it.startsWith(label, ignoreCase = true)
+                                            else it.equals(label, ignoreCase = true)
+                                        }
+                            }
+                            ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    }
+                }
+                clickLabel("$renamed, active profile")
+                clickLabel("Edit")
+                await("profile editor loaded") {
+                    nodes().any { it.text?.toString()?.startsWith("Base color") == true }
+                }
+                SystemClock.sleep(450)
+                screenshot("theme-editor")
+                clickLabel("Base color", true)
+                await("touch color picker") {
+                    nodes().any {
+                        it.contentDescription?.toString() ==
+                            "Saturation and brightness color picker"
+                    }
+                }
+                screenshot("theme-color-picker")
+                await("exact hex input") {
+                    nodes()
+                        .firstOrNull { it.className?.toString() == "android.widget.EditText" }
+                        ?.performAction(
+                            AccessibilityNodeInfo.ACTION_SET_TEXT,
+                            Bundle().apply {
+                                putCharSequence(
+                                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                    "#123456",
+                                )
+                            },
+                        ) == true
+                }
+                clickLabel("Apply")
+                clickLabel("Save & activate")
+                await("saved picker color") { themeStore.active().deck == 0xff123456.toInt() }
+                runOnMainSync { manager.finish() }
+                report.appendLine(
+                    "PASS theme profile editor opens visual picker, applies hex color, saves and activates"
+                )
+                themeStore.select(activeTheme.name)
+                themeStore.delete(renamed)
+                check(themeStore.active() == activeTheme)
+                report.appendLine(
+                    "PASS custom theme duplicate, edit, gradient persistence, original reset baseline, rename, delete"
+                )
+            } finally {
+                themeStore.delete(testName)
+                themeStore.delete(renamed)
+                themeStore.select(activeTheme.name)
+            }
             val activity =
                 startActivitySync(
                     Intent(targetContext, SetupActivity::class.java)
@@ -540,6 +648,58 @@ class SwipeInstrumentation : Instrumentation() {
             menuChoice("Language · ${lang.name}")
             choosePopup(arabic.name)
             SystemClock.sleep(300)
+            val arabicBoard = waitForKeyboard()
+            val arabicDisplay =
+                layouts.build(
+                    arabic.layout,
+                    arabicBoard.width(),
+                    arabicBoard.height() / layouts.rowCount(arabic.layout),
+                )
+            fun arabicPoint(code: Int): Pair<Float, Float> {
+                val key = arabicDisplay.keys.first { it.spec.code == code }.geometry
+                return (arabicBoard.left + key.x + key.width / 2f) to
+                    (arabicBoard.top + key.y + key.height / 2f)
+            }
+            val globe = arabicDisplay.keys.first { it.spec.code == -120 }.geometry
+            val symbol = arabicDisplay.keys.first { it.spec.code == -2 }.geometry
+            check(globe.x == 0 && globe.y == symbol.y && symbol.x > globe.x)
+            val arabicComma = arabicDisplay.keys.first { it.spec.code == '،'.code }.geometry
+            check(arabicComma.x == 0 && arabicComma.y < globe.y)
+            val arabicSymbol = arabicPoint(-2)
+            tap(arabicSymbol.first, arabicSymbol.second)
+            val arabicAltBoard = waitForKeyboard()
+            check(arabicAltBoard.height() < arabicBoard.height())
+            val arabicAlt =
+                layouts.build("kbd_alt", arabicAltBoard.width(), arabicAltBoard.height() / 4)
+            fun arabicAltPoint(code: Int): Pair<Float, Float> {
+                val key = arabicAlt.keys.first { it.spec.code == code }.geometry
+                return (arabicAltBoard.left + key.x + key.width / 2f) to
+                    (arabicAltBoard.top + key.y + key.height / 2f)
+            }
+            val seven = arabicAltPoint('7'.code)
+            tap(seven.first, seven.second)
+            await("Arabic stationary symbol tap keeps page open") { text(normal) == "7" }
+            val abcKey = arabicAltPoint(-2)
+            tap(abcKey.first, abcKey.second)
+            setEditor("")
+            val start = SystemClock.uptimeMillis()
+            inject(start, start, MotionEvent.ACTION_DOWN, listOf(0 to arabicSymbol))
+            SystemClock.sleep(300)
+            inject(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, listOf(0 to seven))
+            inject(start, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, listOf(0 to seven))
+            await("Arabic momentary symbol drag") { text(normal) == "7" }
+            val restored = waitForKeyboard()
+            check(restored.height() == arabicBoard.height())
+            val globePoint = arabicPoint(-120)
+            tap(globePoint.first, globePoint.second)
+            SystemClock.sleep(300)
+            menuChoice("Language · ${lang.name}")
+            choosePopup(arabic.name)
+            SystemClock.sleep(300)
+            report.appendLine(
+                "PASS Arabic globe bottom left and symbol tap/drag across different row counts"
+            )
+            setEditor("")
             menuChoice("Language · ${arabic.name}")
             choosePopup(lang.name)
             SystemClock.sleep(300)
@@ -799,43 +959,6 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine(
                 "PASS double-tap hold selects and extends text; release preserves range"
             )
-            setEditor("abcdefghij", 10)
-            val graceDown = SystemClock.uptimeMillis()
-            inject(graceDown, graceDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
-            SystemClock.sleep(900)
-            val release = SystemClock.uptimeMillis()
-            inject(graceDown, release, MotionEvent.ACTION_UP, listOf(0 to pad), sync = false)
-            val recontact = release + 1
-            inject(
-                recontact,
-                recontact,
-                MotionEvent.ACTION_DOWN,
-                listOf(0 to secondary),
-                sync = false,
-            )
-            inject(
-                recontact,
-                SystemClock.uptimeMillis(),
-                MotionEvent.ACTION_MOVE,
-                listOf(0 to secondLeft),
-            )
-            try {
-                await("grace-period continuation") { caret() < 10 && text(normal) == "abcdefghij" }
-            } catch (e: Throwable) {
-                report.appendLine(
-                    "Grace recontact actual: text='${text(normal)}', caret=${caret()}"
-                )
-                screenshot("grace-failure")
-                throw e
-            }
-            inject(
-                recontact,
-                SystemClock.uptimeMillis(),
-                MotionEvent.ACTION_UP,
-                listOf(0 to secondLeft),
-            )
-            SystemClock.sleep(130)
-            report.appendLine("PASS trackpad recontact within 80ms grace period")
             setEditor("abcdefghijklmnopqrstuvwxyz".repeat(8), 0)
             val edgeDown = SystemClock.uptimeMillis()
             inject(edgeDown, edgeDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
@@ -936,6 +1059,49 @@ class SwipeInstrumentation : Instrumentation() {
             tap(mathBounds.left + 32 * density, mathBounds.bottom + 34 * density)
             await("Unicode tile inserts the expected scalar") { text(normal) == "∀" }
             report.appendLine("PASS enlarged emoji and Unicode picker controls")
+            // Run the timing-sensitive legacy case last so emulator dispatch latency
+            // cannot hide evidence for the independent application checks.
+            await("close symbol picker") {
+                findCandidate("×")?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            waitForKeyboard()
+            setEditor("abcdefghij", 10)
+            val graceDown = SystemClock.uptimeMillis()
+            inject(graceDown, graceDown, MotionEvent.ACTION_DOWN, listOf(0 to pad))
+            SystemClock.sleep(900)
+            val release = SystemClock.uptimeMillis()
+            inject(graceDown, release, MotionEvent.ACTION_UP, listOf(0 to pad), sync = false)
+            val recontact = release + 1
+            inject(
+                recontact,
+                recontact,
+                MotionEvent.ACTION_DOWN,
+                listOf(0 to secondary),
+                sync = false,
+            )
+            inject(
+                recontact,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_MOVE,
+                listOf(0 to secondLeft),
+            )
+            try {
+                await("grace-period continuation") { caret() < 10 && text(normal) == "abcdefghij" }
+            } catch (e: Throwable) {
+                report.appendLine(
+                    "Grace recontact actual: text='${text(normal)}', caret=${caret()}"
+                )
+                screenshot("grace-failure")
+                throw e
+            }
+            inject(
+                recontact,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP,
+                listOf(0 to secondLeft),
+            )
+            SystemClock.sleep(130)
+            report.appendLine("PASS trackpad recontact within 80ms grace period")
             runOnMainSync { activity.finish() }
             android.util.Log.i("RatsKeyV2Smoke", "$report")
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })

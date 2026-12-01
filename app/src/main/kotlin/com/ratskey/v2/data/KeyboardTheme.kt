@@ -14,6 +14,10 @@ data class KeyboardTheme(
     val border: Int,
     val gradientEnd: Int,
     val gradient: String,
+    val pressed: Int = accent,
+    val deckFill: ThemeFill = ThemeFill.solid(deck),
+    val keyFill: ThemeFill = ThemeFill.legacy(key, gradientEnd, gradient),
+    val functionFill: ThemeFill = ThemeFill.legacy(function, gradientEnd, gradient),
 )
 
 class ThemeStore(context: Context) {
@@ -21,7 +25,7 @@ class ThemeStore(context: Context) {
 
     private fun color(value: String) = Color.parseColor(value)
 
-    val presets =
+    private val allPresets =
         listOf(
             KeyboardTheme(
                 "Graphite",
@@ -67,6 +71,128 @@ class ThemeStore(context: Context) {
                 color("#F0D7D5"),
                 "Vertical",
             ),
+        ) +
+            listOf(
+                palette(
+                    "Awareness",
+                    "#2c242a",
+                    "#66515c",
+                    "#52434e",
+                    "#ffffff",
+                    "#f6a8c5",
+                    "#947680",
+                    "#9a637c",
+                ),
+                palette(
+                    "Classic (original)",
+                    "#242424",
+                    "#494949",
+                    "#333333",
+                    "#ffffff",
+                    "#c9c9c9",
+                    "#666666",
+                    "#777777",
+                ),
+                palette(
+                    "Ice cream (original)",
+                    "#f1c7b9",
+                    "#966e75",
+                    "#795b67",
+                    "#ffffff",
+                    "#ffe6ce",
+                    "#b08a91",
+                    "#c98091",
+                ),
+                palette(
+                    "Paper",
+                    "#dedfe4",
+                    "#ffffff",
+                    "#d6dce6",
+                    "#242632",
+                    "#455e92",
+                    "#b9bec9",
+                    "#bbcee9",
+                ),
+                palette(
+                    "Plum",
+                    "#382738",
+                    "#64475d",
+                    "#513c50",
+                    "#ffedf7",
+                    "#e5a9d0",
+                    "#86667e",
+                    "#815777",
+                ),
+                palette(
+                    "Tokyo",
+                    "#1a1b26",
+                    "#24283b",
+                    "#292e42",
+                    "#c0caf5",
+                    "#7aa2f7",
+                    "#414868",
+                    "#414868",
+                ),
+                palette(
+                    "Hacker",
+                    "#0b0c16",
+                    "#151828",
+                    "#163327",
+                    "#ddf7ff",
+                    "#82fb9c",
+                    "#2d503e",
+                    "#25523d",
+                ),
+                palette(
+                    "Gruvbox",
+                    "#282828",
+                    "#3c3836",
+                    "#302e2b",
+                    "#d4be98",
+                    "#7daea3",
+                    "#665c54",
+                    "#504945",
+                ),
+                palette(
+                    "Emerald",
+                    "#0f2024",
+                    "#20363a",
+                    "#1c4641",
+                    "#e0f3ec",
+                    "#71e3bc",
+                    "#385652",
+                    "#315a51",
+                ),
+            )
+
+    // Existing custom names keep precedence over newly introduced optional presets.
+    val presets: List<KeyboardTheme>
+        get() =
+            allPresets.filterIndexed { index, theme ->
+                index < 4 || !prefs.contains("profile:${theme.name}")
+            }
+
+    private fun palette(
+        name: String,
+        deck: String,
+        key: String,
+        function: String,
+        text: String,
+        accent: String,
+        border: String,
+        pressed: String,
+    ) =
+        KeyboardTheme(
+            name,
+            color(deck),
+            color(key),
+            color(function),
+            color(text),
+            color(accent),
+            color(border),
+            color(key),
+            "Solid",
+            color(pressed),
         )
 
     fun active(): KeyboardTheme {
@@ -85,21 +211,59 @@ class ThemeStore(context: Context) {
         prefs.edit().putString("active", name).apply()
     }
 
-    fun save(theme: KeyboardTheme) {
+    fun isCustom(name: String) =
+        profiles().any { it.name == name } && presets.none { it.name == name }
+
+    fun original(name: String): KeyboardTheme? =
+        prefs.getString("original:$name", null)?.let { runCatching { decode(it) }.getOrNull() }
+
+    fun duplicate(source: KeyboardTheme, name: String, activate: Boolean = true) {
+        require(profiles().none { it.name.equals(name, true) } && name.isNotBlank())
+        val copy = source.copy(name = name)
+        prefs.edit().putString("original:$name", encode(copy)).apply()
+        save(copy, activate)
+    }
+
+    fun rename(oldName: String, newName: String) {
+        require(
+            isCustom(oldName) &&
+                newName.isNotBlank() &&
+                profiles().none { it.name != oldName && it.name.equals(newName, true) }
+        )
+        if (oldName == newName) return
+        val theme = profiles().first { it.name == oldName }.copy(name = newName)
+        val original = (original(oldName) ?: theme).copy(name = newName)
+        val editor =
+            prefs
+                .edit()
+                .remove("profile:$oldName")
+                .remove("original:$oldName")
+                .putString("profile:$newName", encode(theme))
+                .putString("original:$newName", encode(original))
+        if (active().name == oldName) editor.putString("active", newName)
+        editor.apply()
+    }
+
+    fun save(theme: KeyboardTheme, activate: Boolean = true) {
         require(theme.name.isNotBlank() && presets.none { it.name == theme.name })
-        prefs
-            .edit()
-            .putString("profile:${theme.name}", encode(theme))
-            .putString("active", theme.name)
-            .apply()
+        val editor = prefs.edit()
+        if (!prefs.contains("original:${theme.name}")) {
+            val baseline = profiles().firstOrNull { it.name == theme.name } ?: theme
+            editor.putString("original:${theme.name}", encode(baseline))
+        }
+        editor.putString("profile:${theme.name}", encode(theme))
+        if (activate) editor.putString("active", theme.name)
+        editor.apply()
     }
 
     fun delete(name: String) {
         if (presets.any { it.name == name }) return
-        prefs.edit().remove("profile:$name").putString("active", presets.first().name).apply()
+        val editor = prefs.edit().remove("profile:$name").remove("original:$name")
+        if (active().name == name) editor.putString("active", presets.first().name)
+        editor.apply()
     }
 
-    private fun encode(t: KeyboardTheme) =
+    internal fun encode(t: KeyboardTheme) =
         JSONObject()
             .apply {
                 put("name", t.name)
@@ -111,10 +275,14 @@ class ThemeStore(context: Context) {
                 put("border", t.border)
                 put("gradientEnd", t.gradientEnd)
                 put("gradient", t.gradient)
+                put("pressed", t.pressed)
+                put("deckFill", encodeFill(t.deckFill))
+                put("keyFill", encodeFill(t.keyFill))
+                put("functionFill", encodeFill(t.functionFill))
             }
             .toString()
 
-    private fun decode(text: String) =
+    internal fun decode(text: String) =
         JSONObject(text).let {
             KeyboardTheme(
                 it.getString("name"),
@@ -126,6 +294,55 @@ class ThemeStore(context: Context) {
                 it.getInt("border"),
                 it.getInt("gradientEnd"),
                 it.getString("gradient"),
+                it.optInt("pressed", it.getInt("accent")),
+                decodeFill(it.optJSONObject("deckFill"), ThemeFill.solid(it.getInt("deck"))),
+                decodeFill(
+                    it.optJSONObject("keyFill"),
+                    ThemeFill.legacy(
+                        it.getInt("key"),
+                        it.getInt("gradientEnd"),
+                        it.getString("gradient"),
+                    ),
+                ),
+                decodeFill(
+                    it.optJSONObject("functionFill"),
+                    ThemeFill.legacy(
+                        it.getInt("function"),
+                        it.getInt("gradientEnd"),
+                        it.getString("gradient"),
+                    ),
+                ),
             )
         }
+
+    private fun encodeFill(f: ThemeFill) =
+        JSONObject().apply {
+            put("mode", f.mode.name)
+            put("continuous", f.continuous)
+            put("angle", f.angle)
+            put("x", f.centerX)
+            put("y", f.centerY)
+            put("radius", f.radius)
+            put("colors", org.json.JSONArray(f.colors))
+            put("positions", org.json.JSONArray(f.positions))
+        }
+
+    private fun decodeFill(json: JSONObject?, fallback: ThemeFill): ThemeFill =
+        if (json == null) fallback
+        else
+            runCatching {
+                    fun ints(name: String) =
+                        json.getJSONArray(name).let { a -> List(a.length()) { a.getInt(it) } }
+                    ThemeFill(
+                        FillMode.valueOf(json.getString("mode")),
+                        json.getBoolean("continuous"),
+                        json.getInt("angle"),
+                        json.getInt("x"),
+                        json.getInt("y"),
+                        json.getInt("radius"),
+                        ints("colors"),
+                        ints("positions"),
+                    )
+                }
+                .getOrDefault(fallback)
 }

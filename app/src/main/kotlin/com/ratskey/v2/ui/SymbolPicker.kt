@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
@@ -55,7 +54,7 @@ class SymbolPicker(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(theme.deck)
+        background = ThemeSurface(theme.deck, theme.deckFill)
         setPadding(dp(8), dp(8), dp(8), dp(4))
         val tabs = row()
         listOf("emoji" to "Emoji", "unicode" to "Unicode", "emotes" to "Emotes").forEach {
@@ -171,12 +170,13 @@ class SymbolPicker(
     }
 
     private fun controlSurface(fill: Int): RippleDrawable {
-        val shape =
-            GradientDrawable().apply {
-                setColor(fill)
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), theme.border)
+        val gradient =
+            when (fill) {
+                theme.key -> theme.keyFill
+                theme.function -> theme.functionFill
+                else -> com.ratskey.v2.data.ThemeFill.solid(fill)
             }
+        val shape = ThemeSurface(fill, gradient, dp(10).toFloat(), theme.border, dp(1).toFloat())
         return RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape, null)
     }
 

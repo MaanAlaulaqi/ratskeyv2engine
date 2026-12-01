@@ -128,7 +128,16 @@ class LayoutRepository(context: Context) {
                         k.getBoolean("modifier"),
                     )
                 val spec =
-                    if (
+                    if (name == "kbd_qwerty_ar") {
+                        when (original.code) {
+                            -120 ->
+                                original.copy(label = "،", codes = listOf(1548), modifier = false)
+                            -2 -> original.copy(label = "", codes = listOf(-120), modifier = false)
+                            1548 ->
+                                original.copy(label = "?123", codes = listOf(-2), modifier = true)
+                            else -> original
+                        }
+                    } else if (
                         (name.startsWith("kbd_qwerty") || name.startsWith("kbd_qwertz")) &&
                             !name.endsWith("_alpha") &&
                             name != "kbd_qwerty_ar"

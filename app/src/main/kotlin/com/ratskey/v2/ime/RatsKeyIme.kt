@@ -20,6 +20,7 @@ import com.ratskey.v2.layout.PositionedKey
 import com.ratskey.v2.ui.GestureKeyboardView
 import com.ratskey.v2.ui.SetupActivity
 import com.ratskey.v2.ui.SymbolPicker
+import com.ratskey.v2.ui.ThemeSurface
 import com.ratskey.v2.ui.TouchBatch
 
 class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSession.Observer {
@@ -279,7 +280,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 else -> display
             }
         keyboard.theme = themes.active()
-        root.setBackgroundColor(keyboard.theme.deck)
+        root.background = ThemeSurface(keyboard.theme.deck, keyboard.theme.deckFill)
         if (::menuButton.isInitialized) {
             menuButton.background = toolbarSurface()
             menuButton.setTextColor(keyboard.theme.text)
@@ -537,11 +538,13 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private fun toolbarSurface(): android.graphics.drawable.RippleDrawable {
         val theme = keyboard.theme
         val shape =
-            android.graphics.drawable.GradientDrawable().apply {
-                setColor(theme.function)
-                cornerRadius = dp(9).toFloat()
-                setStroke(dp(1), theme.border)
-            }
+            ThemeSurface(
+                theme.function,
+                theme.functionFill,
+                dp(9).toFloat(),
+                theme.border,
+                dp(1).toFloat(),
+            )
         return android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x33ffffff),
             shape,

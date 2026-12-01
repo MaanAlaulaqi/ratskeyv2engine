@@ -3,7 +3,6 @@ package com.ratskey.v2.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -31,6 +30,7 @@ class GestureKeyboardView(
     context: Context,
     private val layouts: LayoutRepository,
     private val events: Events,
+    private val previewHeightDp: Int? = null,
 ) : View(context) {
     interface Events {
         fun capital(): Boolean
@@ -135,6 +135,7 @@ class GestureKeyboardView(
     )
 
     private var visualKeys: List<VisualKey> = emptyList()
+    private var deckShader: Shader? = null
 
     init {
         contentDescription = "RatsKey gesture keyboard"
@@ -169,7 +170,10 @@ class GestureKeyboardView(
                 android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val minHeight = ((if (portrait) 1.45f else 1.14f) * dpi / 4).toInt()
         val maxHeight = (metrics.heightPixels * (if (portrait) 0.45f else 0.53f) / 4).toInt()
-        rowHeight = minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
+        rowHeight =
+            previewHeightDp?.let {
+                (it * density / layouts.rowCount(displayName)).roundToInt().coerceAtLeast(1)
+            } ?: minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
         if (
             builtWidth == width &&
                 builtHeight == rowHeight &&
@@ -189,29 +193,28 @@ class GestureKeyboardView(
 
     private fun rebuildVisuals() {
         val gap = density * 2
+        val board =
+            RectF(
+                0f,
+                0f,
+                builtWidth.coerceAtLeast(0).toFloat(),
+                (rowHeight * (display?.rows ?: 0)).toFloat(),
+            )
+        deckShader = theme.deckFill.shader(board)
+        val keyShader = if (theme.keyFill.continuous) theme.keyFill.shader(board) else null
+        val functionShader =
+            if (theme.functionFill.continuous) theme.functionFill.shader(board) else null
         visualKeys =
             display?.keys.orEmpty().map { key ->
                 val g = key.geometry
                 val rect = RectF(g.x + gap, g.y + gap, g.x + g.width - gap, g.y + g.height - gap)
                 val fill =
-                    if (key.spec.code < 0 || key.spec.code == 10) theme.function else theme.key
+                    if (key.spec.code < 0 || key.spec.code == 10) theme.functionFill
+                    else theme.keyFill
                 val shader =
-                    if (theme.gradient == "Solid") null
-                    else {
-                        val endX = if (theme.gradient == "Horizontal") rect.right else rect.left
-                        val endY = if (theme.gradient == "Vertical") rect.bottom else rect.top
-                        if (endX == rect.left && endY == rect.top) null
-                        else
-                            LinearGradient(
-                                rect.left,
-                                rect.top,
-                                endX,
-                                endY,
-                                fill,
-                                theme.gradientEnd,
-                                Shader.TileMode.CLAMP,
-                            )
-                    }
+                    if (fill.continuous) {
+                        if (key.spec.code < 0 || key.spec.code == 10) functionShader else keyShader
+                    } else fill.shader(rect)
                 VisualKey(
                     key,
                     rect,
@@ -255,6 +258,13 @@ class GestureKeyboardView(
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.deck)
+        deckShader?.let {
+            paint.shader = it
+            paint.color = Color.WHITE
+            paint.style = Paint.Style.FILL
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+            paint.shader = null
+        }
         if (isTrackpadActive) {
             paint.style = Paint.Style.FILL
             paint.color = theme.function
@@ -285,15 +295,19 @@ class GestureKeyboardView(
                 symbolTarget == key || active.values.any { it.highlighted == key && !it.consumed }
             paint.color =
                 when {
-                    pressed -> theme.accent
+                    pressed -> theme.pressed
                     key.spec.code < 0 || key.spec.code == 10 -> theme.function
                     else -> theme.key
                 }
             paint.style = Paint.Style.FILL
             val rect = visual.rect
-            paint.shader = if (pressed) null else visual.shader
             canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
-            paint.shader = null
+            if (!pressed && visual.shader != null) {
+                paint.shader = visual.shader
+                paint.color = Color.WHITE
+                canvas.drawRoundRect(rect, 7 * density, 7 * density, paint)
+                paint.shader = null
+            }
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = density * .7f
             paint.color = theme.border
@@ -302,7 +316,10 @@ class GestureKeyboardView(
             paint.color = theme.text
             paint.textAlign = Paint.Align.CENTER
             paint.textSize =
-                minOf(g.height * .44f, if (key.spec.code == 32) 14 * density else 21 * density)
+                minOf(
+                    g.height * .44f,
+                    if (key.spec.code == 32 || key.spec.code == -2) 14 * density else 21 * density,
+                )
             val hint = if (events.capital()) visual.capitalHint else visual.hint
             canvas.drawText(
                 label(key),
@@ -354,7 +371,7 @@ class GestureKeyboardView(
             val x = if (i == 5) cx else cx + radius * kotlin.math.cos(angle).toFloat()
             val y = if (i == 5) cy else cy + radius * kotlin.math.sin(angle).toFloat()
             paint.style = Paint.Style.FILL
-            paint.color = if (value == pointer.punctuation) theme.accent else theme.function
+            paint.color = if (value == pointer.punctuation) theme.pressed else theme.function
             canvas.drawCircle(x, y, cell, paint)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = density
@@ -583,7 +600,9 @@ class GestureKeyboardView(
         }
         val x = event.getX(index)
         val y = event.getY(index)
-        drag.update(x, y)
+        // Arabic uses five rows while symbols uses four. Measure motion in screen
+        // coordinates so layout resizing under a stationary finger cannot become a drag.
+        drag.update(event.rawX, event.rawY)
         symbolTarget =
             if (drag.moved && x >= 0 && x < width && y >= 0 && y < height)
                 display?.hit(x, y)?.takeIf { it.spec.code >= 32 }
@@ -617,8 +636,8 @@ class GestureKeyboardView(
                     symbolDrag =
                         SymbolDrag(
                             event.getPointerId(0),
-                            x,
-                            y,
+                            event.rawX,
+                            event.rawY,
                             ViewConfiguration.get(context).scaledTouchSlop,
                         )
                     events.onFeedback(FeedbackEvent.KEY)

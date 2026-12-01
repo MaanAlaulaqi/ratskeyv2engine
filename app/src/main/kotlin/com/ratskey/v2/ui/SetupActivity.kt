@@ -9,7 +9,6 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
-import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.ThemeStore
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.LayoutRepository
@@ -116,15 +115,11 @@ class SetupActivity : Activity() {
                 )
             }
         val appearance = section("Appearance")
-        themeButton = button("Theme · ${themes.active().name}") { chooseTheme() }
-        appearance.addView(themeButton)
-        appearance.addView(button("Create or edit custom theme") { editTheme() })
-        appearance.addView(
-            button("Delete active custom theme") {
-                themes.delete(themes.active().name)
-                refreshTheme()
+        themeButton =
+            button("Theme profiles · ${themes.active().name}  ›") {
+                startActivity(Intent(this, ThemeManagerActivity::class.java))
             }
-        )
+        appearance.addView(themeButton)
         preview =
             GestureKeyboardView(
                 this,
@@ -272,108 +267,8 @@ class SetupActivity : Activity() {
         preview.showLayout(display, alpha)
     }
 
-    private fun chooseTheme() {
-        val profiles = themes.profiles()
-        AlertDialog.Builder(this)
-            .setTitle("Keyboard theme")
-            .setItems(profiles.map { it.name }.toTypedArray()) { _, index ->
-                themes.select(profiles[index].name)
-                refreshTheme()
-            }
-            .show()
-    }
-
     private fun refreshTheme() {
         preview.theme = themes.active()
-        themeButton.text = "Theme · ${themes.active().name}"
-    }
-
-    private fun editTheme() {
-        val original = themes.active()
-        val fields =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), 0, dp(16), 0)
-            }
-        val name =
-            EditText(this).apply {
-                hint = "Profile name"
-                setText(
-                    if (themes.presets.any { it.name == original.name }) "${original.name} custom"
-                    else original.name
-                )
-            }
-        fields.addView(name)
-        val colors =
-            listOf(
-                "Background" to original.deck,
-                "Key fill" to original.key,
-                "Function key" to original.function,
-                "Text" to original.text,
-                "Accent" to original.accent,
-                "Border" to original.border,
-                "Gradient end" to original.gradientEnd,
-            )
-        val inputs =
-            colors.map { (label, color) ->
-                fields.addView(TextView(this).apply { text = label })
-                EditText(this).apply {
-                    setText(String.format("#%06X", color and 0xffffff))
-                    setSingleLine(true)
-                    fields.addView(this)
-                }
-            }
-        val gradients = listOf("Solid", "Vertical", "Horizontal")
-        val gradient =
-            Spinner(this).apply {
-                adapter =
-                    ArrayAdapter(
-                        this@SetupActivity,
-                        android.R.layout.simple_spinner_dropdown_item,
-                        gradients,
-                    )
-                setSelection(gradients.indexOf(original.gradient).coerceAtLeast(0))
-                fields.addView(this)
-            }
-        val dialog =
-            AlertDialog.Builder(this)
-                .setTitle("Custom theme")
-                .setView(ScrollView(this).apply { addView(fields) })
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", null)
-                .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                runCatching {
-                        val c = inputs.map { Color.parseColor(it.text.toString()) }
-                        themes.save(
-                            KeyboardTheme(
-                                name.text.toString().trim(),
-                                c[0],
-                                c[1],
-                                c[2],
-                                c[3],
-                                c[4],
-                                c[5],
-                                c[6],
-                                gradient.selectedItem.toString(),
-                            )
-                        )
-                    }
-                    .onSuccess {
-                        refreshTheme()
-                        dialog.dismiss()
-                    }
-                    .onFailure {
-                        Toast.makeText(
-                                this,
-                                "Use a unique profile name and valid hex colors.",
-                                Toast.LENGTH_LONG,
-                            )
-                            .show()
-                    }
-            }
-        }
-        dialog.show()
+        themeButton.text = "Theme profiles · ${themes.active().name}  ›"
     }
 }
