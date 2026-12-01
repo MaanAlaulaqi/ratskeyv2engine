@@ -723,8 +723,15 @@ class SwipeInstrumentation : Instrumentation() {
                     (arabicAltBoard.top + key.y + key.height / 2f)
             }
             val seven = arabicAltPoint('7'.code)
+            SystemClock.sleep(150)
             tap(seven.first, seven.second)
-            await("Arabic stationary symbol tap keeps page open") { text(normal) == "7" }
+            try {
+                await("Arabic stationary symbol tap keeps page open") { text(normal) == "7" }
+            } catch (e: Throwable) {
+                report.appendLine("Arabic symbol actual: '${text(normal)}'")
+                screenshot("arabic-symbol-failure")
+                throw e
+            }
             val abcKey = arabicAltPoint(-2)
             tap(abcKey.first, abcKey.second)
             setEditor("")

@@ -357,7 +357,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
     }
 
-    override fun editingGesturesEnabled() = editorPolicy.editingGestures
+    override fun editingGesturesEnabled() = editorPolicy.editingGestures && symbols == 0
 
     override fun punctuationLabel(value: Char): Char =
         if (language.code == "ar")
