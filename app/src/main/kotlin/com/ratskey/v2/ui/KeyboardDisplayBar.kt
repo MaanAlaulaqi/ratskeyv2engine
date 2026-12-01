@@ -15,6 +15,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.ratskey.v2.data.KeyboardTheme
+import com.ratskey.v2.data.FontRepository
 
 /** Independent idle tools and a flat, ranked candidate strip. Reuses cells on each recognition. */
 internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
@@ -35,6 +36,11 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
     }
 
     private val pool = mutableListOf<Cell>()
+    private val fonts = FontRepository(context)
+    private var normalFont = Typeface.DEFAULT
+    private var emphasisFont = Typeface.DEFAULT_BOLD
+    private var arabicFont = Typeface.DEFAULT
+    private var arabicEmphasisFont = Typeface.DEFAULT_BOLD
     private val tools =
         LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -99,6 +105,12 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
         this.theme = theme
         this.typography = typography
         tokens = NativeUiTokens.from(theme, typography)
+        val choice = theme.appearance.candidateFont
+        val emphasis = choice.copy(weight = maxOf(choice.weight, 700))
+        normalFont = fonts.resolveForText(choice, "A")
+        emphasisFont = fonts.resolveForText(emphasis, "A")
+        arabicFont = fonts.resolveForText(choice, "سلام")
+        arabicEmphasisFont = fonts.resolveForText(emphasis, "سلام")
         menu.setTextColor(theme.text)
         menu.textSize = 23f
         menu.separatorColor = theme.border
@@ -160,7 +172,10 @@ internal class KeyboardDisplayBar(context: Context, menuAction: () -> Unit) :
             cell.textSize =
                 if (mode == Mode.CANDIDATES) typography.candidateSp.toFloat()
                 else typography.toolbarSp.toFloat()
-            cell.setTypeface(Typeface.DEFAULT, if (primary || item.sectionHeading) Typeface.BOLD else Typeface.NORMAL)
+            val bold = primary || item.sectionHeading
+            cell.typeface = if (fonts.containsArabic(item.label)) {
+                if (bold) arabicEmphasisFont else arabicFont
+            } else if (bold) emphasisFont else normalFont
             cell.setTextColor(when {
                 primary -> readableAccent(palette)
                 item.sectionHeading -> tokens?.highlightText ?: palette.text

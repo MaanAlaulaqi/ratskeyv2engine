@@ -19,6 +19,10 @@ internal object AppearanceProfileAudit {
         val store = ThemeStore(context)
         val globalPrefs = context.getSharedPreferences("keyboard_preferences", 0)
         val globalBefore = globalPrefs.all.toMap()
+        val globalTypography = com.ratskey.v2.ui.KeyboardTypography.read(globalPrefs)
+        check(com.ratskey.v2.ui.KeyboardTypography.read(globalPrefs, null) == globalTypography)
+        check(com.ratskey.v2.ui.KeyboardTypography.read(globalPrefs, ProfileTypography(39, 13, 19, 17)) ==
+            com.ratskey.v2.ui.KeyboardTypography(39, 13, 19, 17))
         val activeBefore = store.active()
         val base = KeyboardTheme.carbon()
         val appearance = AppearanceProfile(

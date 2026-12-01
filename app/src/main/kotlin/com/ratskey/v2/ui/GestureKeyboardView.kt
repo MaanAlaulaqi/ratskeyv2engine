@@ -8,12 +8,14 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import com.ratskey.engine.GestureTrace
 import com.ratskey.engine.MultiTouchSession
 import com.ratskey.v2.data.KeyboardTheme
+import com.ratskey.v2.data.FontRepository
 import com.ratskey.v2.data.ThemeStore
 import com.ratskey.v2.data.TrailSettings
 import com.ratskey.v2.data.TrailStyle
@@ -164,6 +166,7 @@ class GestureKeyboardView(
     private var trailIndex = 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelMeasure = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fonts = FontRepository(context)
     private val labelBounds = Rect()
     private val shiftIndicator = ShiftIndicator()
     private val globeIndicator = GlobeIndicator()
@@ -281,7 +284,7 @@ class GestureKeyboardView(
     private var builtDisplay = ""
     private var builtAlpha = ""
 
-    private data class TextVisual(val value: String, val size: Float, val baseline: Float)
+    private data class TextVisual(val value: String, val size: Float, val baseline: Float, val typeface: Typeface)
     private data class KeyText(val label: TextVisual, val hint: TextVisual?)
 
     private data class VisualKey(
@@ -437,6 +440,8 @@ class GestureKeyboardView(
         val hintValue = events.secondaryHint(key, capital)
         var mainTop = rect.top + padding
         val hint = hintValue?.takeIf { it.isNotEmpty() }?.let { value ->
+            val face = fonts.resolveForText(theme.appearance.keyFont, value)
+            labelMeasure.typeface = face
             val requested = minOf(sp(typography.hintSp.toFloat()), rect.height() * .29f)
             labelMeasure.textSize = requested
             labelMeasure.getTextBounds(value, 0, value.length, labelBounds)
@@ -451,9 +456,11 @@ class GestureKeyboardView(
             labelMeasure.getTextBounds(value, 0, value.length, labelBounds)
             val baseline = rect.top + 2 * density - labelBounds.top
             mainTop = (baseline + labelBounds.bottom + padding).coerceAtLeast(mainTop)
-            TextVisual(value, labelMeasure.textSize, baseline)
+            TextVisual(value, labelMeasure.textSize, baseline, face)
         }
         val text = label(key, capital)
+        val face = fonts.resolveForText(theme.appearance.keyFont, text)
+        labelMeasure.typeface = face
         // Space and mode labels were 15sp against 21sp letters; keep that hierarchy at 2x.
         val requested = sp(typography.keySp * if (key.spec.code == 32 || key.spec.code == -2) 15f / 21f else 1f)
         labelMeasure.textSize = requested
@@ -474,7 +481,7 @@ class GestureKeyboardView(
         val baseline =
             if (minBaseline <= maxBaseline) preferred.coerceIn(minBaseline, maxBaseline)
             else (minBaseline + maxBaseline) / 2
-        return KeyText(TextVisual(text, labelMeasure.textSize, baseline), hint)
+        return KeyText(TextVisual(text, labelMeasure.textSize, baseline, face), hint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -500,6 +507,7 @@ class GestureKeyboardView(
             )
             paint.color = theme.text
             paint.textAlign = Paint.Align.CENTER
+            paint.typeface = Typeface.DEFAULT
             paint.textSize = 16 * density
             canvas.drawText(
                 if (trackpad.selecting) "Selecting text" else "Cursor control",
@@ -557,9 +565,11 @@ class GestureKeyboardView(
                 continue
             }
             val text = if (events.capital()) visual.capitalText else visual.normalText
+            paint.typeface = text.label.typeface
             paint.textSize = text.label.size
             canvas.drawText(text.label.value, rect.centerX(), text.label.baseline, paint)
             text.hint?.let { hint ->
+                paint.typeface = hint.typeface
                 paint.textSize = hint.size
                 paint.textAlign = Paint.Align.RIGHT
                 paint.alpha = 200
@@ -605,6 +615,7 @@ class GestureKeyboardView(
     }
 
     private fun drawPunctuation(canvas: Canvas, pointer: Pointer) {
+        paint.typeface = Typeface.DEFAULT
         val radius = minOf(62 * density, width / 4f, height / 3f)
         val cell = radius * .32f
         val cx = pointer.x.coerceIn(radius + cell, width - radius - cell)

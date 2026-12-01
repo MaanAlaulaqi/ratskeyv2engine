@@ -1,6 +1,7 @@
 package com.ratskey.v2.ui
 
 import android.content.SharedPreferences
+import com.ratskey.v2.data.ProfileTypography
 
 data class KeyboardTypography(
     val keySp: Int = DEFAULT_KEY_SP,
@@ -25,8 +26,9 @@ data class KeyboardTypography(
             current?.coerceIn(MIN_KEY_SP, MAX_KEY_SP)
                 ?: (legacy?.coerceIn(14, 28)?.times(2) ?: DEFAULT_KEY_SP)
 
-        fun read(prefs: SharedPreferences) =
-            KeyboardTypography(
+        fun read(prefs: SharedPreferences, profile: ProfileTypography? = null): KeyboardTypography =
+            profile?.normalized()?.let { KeyboardTypography(it.keySp, it.hintSp, it.candidateSp, it.toolbarSp) }
+                ?: KeyboardTypography(
                 resolveKeySize(
                     if (prefs.contains(KEY)) prefs.getInt(KEY, DEFAULT_KEY_SP) else null,
                     if (prefs.contains(LEGACY_KEY)) prefs.getInt(LEGACY_KEY, 21) else null,

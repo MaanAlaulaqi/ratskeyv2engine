@@ -57,6 +57,8 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS isolated search InputConnection composition, selection, deletion and closure")
             runOnMainSync { AppearanceProfileAudit.run(targetContext) }
             report.appendLine("PASS personalized appearance JSON, legacy and malformed fallback, profile persistence and global preferences")
+            runOnMainSync { FontLibraryAudit.run(targetContext) }
+            report.appendLine("PASS 34 licensed offline font families, fallback and unchanged recognition geometry")
             runOnMainSync { TrailEffectAudit.run() }
             report.appendLine("PASS all decorative trail styles and pixel-exact Classic rendering")
             if (!coreAuditOnly && !polishAuditOnly) LanguageAudit.run(targetContext, report)

@@ -123,7 +123,7 @@ class SetupActivity : Activity() {
         appearance.addView(
             button("Keyboard text size  ›") {
                 showTypographyDialog(this, prefs) {
-                    preview.typography = KeyboardTypography.read(prefs)
+                    preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
                 }
             }
         )
@@ -383,7 +383,7 @@ class SetupActivity : Activity() {
 
     private fun refreshTheme() {
         preview.theme = themes.active()
-        preview.typography = KeyboardTypography.read(prefs)
+        preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
         themeButton.text = "Theme profiles · ${themes.active().name}  ›"
     }
 }

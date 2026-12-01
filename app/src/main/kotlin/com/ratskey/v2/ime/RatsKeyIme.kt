@@ -633,7 +633,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     private fun refreshTypography() {
         if (!::keyboard.isInitialized) return
-        keyboard.typography = KeyboardTypography.read(prefs)
+        keyboard.typography = KeyboardTypography.read(prefs, keyboard.theme.appearance.typography)
         if (::displayBar.isInitialized) displayBar.appearance(keyboard.theme, keyboard.typography)
     }
 
