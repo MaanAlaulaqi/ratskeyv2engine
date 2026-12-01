@@ -31,6 +31,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var coreAuditOnly = false
     private var polishAuditOnly = false
     private var personalizationAuditOnly = false
+    private var personalizationCompactOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -44,11 +45,20 @@ class SwipeInstrumentation : Instrumentation() {
         polishAuditOnly = arguments?.getString("polishAuditOnly") == "true"
         formattingAuditOnly = arguments?.getString("formattingAuditOnly") == "true"
         personalizationAuditOnly = arguments?.getString("personalizationAuditOnly") == "true"
+        personalizationCompactOnly = arguments?.getString("personalizationCompactOnly") == "true"
         start()
     }
 
     override fun onStart() {
         try {
+            if (personalizationCompactOnly) {
+                val info = uiAutomation.serviceInfo
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                uiAutomation.serviceInfo = info
+                PersonalizationEditorAudit.runCompact(this, report)
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             MotionReplayAudit.run(this, report)
             MotionReplayAudit.runTrailStyles(this, report)
             if (motionReplayOnly) {
@@ -63,6 +73,9 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS ${com.ratskey.v2.data.FontCatalog.entries.size} licensed offline font families, fallback and unchanged recognition geometry")
             runOnMainSync { TrailEffectAudit.run() }
             report.appendLine("PASS all decorative trail styles and pixel-exact Classic rendering")
+            if (!languageAuditOnly && !coreAuditOnly && !polishAuditOnly && !languageLiveOnly && !toolbarAuditOnly && !fieldAuditOnly && !pickerAuditOnly && !formattingAuditOnly) {
+                runOnMainSync { report.appendLine(TrailEffectAudit.profile()) }
+            }
             runOnMainSync { AppearanceVisualAudit.run(targetContext) }
             report.appendLine("PASS per-profile key paint and density controls preserve recognition geometry")
             if (!coreAuditOnly && !polishAuditOnly) LanguageAudit.run(targetContext, report)

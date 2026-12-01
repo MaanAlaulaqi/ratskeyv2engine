@@ -2,6 +2,8 @@ package com.ratskey.v2.test
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -21,6 +23,7 @@ internal object PersonalizationEditorAudit {
         val cancelled = "PN04 discard $suffix"
         val saved = "PN04 save $suffix"
         val randomized = "PN05 random $suffix"
+        val activated = "PN06 activate $suffix"
         val manager = instrumentation.startActivitySync(
             Intent(instrumentation.targetContext, ThemeManagerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -63,17 +66,27 @@ internal object PersonalizationEditorAudit {
             ui.await("selected key font") { ui.visibleName(FontCatalog.label(keyId) + "  ›") }
             ui.click(FontCatalog.label(active.appearance.candidateFont.id) + "  ›", scroll = "ScrollView")
             ui.click(FontCatalog.label(candidateId) + " · ", prefix = true, scroll = "ListView")
+            ui.requireControl(FontCatalog.label(candidateId) + "  ›")
+            ui.screenshot("font-$candidateId")
+            ui.requireControl(FontCatalog.label(keyId) + "  ›")
+            ui.screenshot("font-$keyId")
             ui.click("Keys", scroll = "HorizontalScrollView")
             ui.setProgress("Corner radius (dp ×10)", 90f)
             ui.click("Trails", scroll = "HorizontalScrollView")
             ui.click("Style · ", prefix = true, scroll = "ScrollView")
             ui.click("Neon", scroll = "ListView")
+            ui.requireControl("Style · Neon  ›")
+            ui.screenshot("trail-neon")
             ui.click("Second finger", scroll = "ScrollView")
             ui.click("Style · ", prefix = true, scroll = "ScrollView")
             ui.click("Emoji", scroll = "ListView")
+            ui.requireControl("Style · Emoji  ›")
+            ui.screenshot("trail-emoji")
             ui.click("Density", scroll = "HorizontalScrollView")
             ui.click("Density · ", prefix = true, scroll = "ScrollView")
             ui.click("Comfortable", scroll = "ListView")
+            ui.requireControl("Density · Comfortable  ›")
+            ui.screenshot("density")
             assertUnchanged()
             ui.click("Save", scroll = "ScrollView")
             ui.await("saved profile returns to library") { ui.visibleName("+ Create custom profile") }
@@ -118,7 +131,23 @@ internal object PersonalizationEditorAudit {
             }
 
             beginRandomizedDraft()
+            val remainingLocks = listOf("Lock colors", "Lock trails", "Lock density")
+            remainingLocks.forEach { label ->
+                ui.click(label, scroll = "ScrollView")
+                ui.requireControl(label) { it.isChecked }
+            }
+            ui.requireControl("Reroll") { !it.isEnabled }
+            ui.screenshot("all-locks-reroll-disabled")
+            remainingLocks.forEach { label ->
+                ui.click(label, scroll = "ScrollView")
+                ui.requireControl(label) { !it.isChecked }
+            }
+            ui.requireControl("Reroll") { it.isEnabled }
+            report.appendLine("PASS all five category locks disable Reroll; unlocking re-enables it")
             reroll(2)
+            ui.screenshot("random-locks")
+            ui.requireControl("Randomized preview · 2")
+            ui.screenshot("random-preview")
             // Compare visible preview controls before and after undoing a subsequent roll.
             ui.click("Colors", scroll = "HorizontalScrollView")
             val previewColor = ui.controlText("Base color", prefix = true)
@@ -155,10 +184,37 @@ internal object PersonalizationEditorAudit {
             check(store.active() == active)
             check(store.profiles().filterNot { it.name == randomized } == before)
             report.appendLine("PASS randomized Save as new persists an inactive profile and preserves locked key visuals and typography")
+            store.delete(randomized)
+            assertUnchanged()
+
+            create(activated)
+            ui.click("Density", scroll = "HorizontalScrollView")
+            ui.click("Density · ", prefix = true, scroll = "ScrollView")
+            val activationDensity = if (active.appearance.density == SymbolDensity.COMFORTABLE) {
+                ui.click("Compact", scroll = "ListView")
+                SymbolDensity.COMPACT
+            } else {
+                ui.click("Comfortable", scroll = "ListView")
+                SymbolDensity.COMFORTABLE
+            }
+            assertUnchanged()
+            ui.click("Save & activate", scroll = "ScrollView")
+            ui.await("activated profile in library") { ui.visibleName("+ Create custom profile") }
+            val activatedProfile = store.profiles().single { it.name == activated }
+            check(activatedProfile == store.active())
+            check(activatedProfile.appearance.density == activationDensity)
+            check(store.original(activated) == active.copy(name = activated))
+            check(store.profiles().filterNot { it.name == activated } == before)
+            ui.screenshot("saved-active")
+            store.select(active.name)
+            store.delete(activated)
+            assertUnchanged()
+            report.appendLine("PASS explicit Save & activate persists appearance and selects the intended profile")
         } finally {
             store.delete(cancelled)
             store.delete(saved)
             store.delete(randomized)
+            store.delete(activated)
             if (store.active() != active) store.select(active.name)
             instrumentation.runOnMainSync { manager.finish() }
             instrumentation.waitForIdleSync()
@@ -166,8 +222,68 @@ internal object PersonalizationEditorAudit {
         assertUnchanged()
     }
 
+    /** Focused large-text/landscape pass; the caller owns device configuration and restoration. */
+    fun runCompact(instrumentation: Instrumentation, report: StringBuilder) {
+        val store = ThemeStore(instrumentation.targetContext)
+        val active = store.active()
+        val before = store.profiles()
+        val manager = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, ThemeManagerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        val ui = EditorUi(instrumentation)
+        try {
+            val config = manager.resources.configuration
+            check(config.orientation == Configuration.ORIENTATION_LANDSCAPE && config.fontScale >= 1.45f) {
+                "Compact audit requires landscape at 1.5× text; orientation=${config.orientation}, fontScale=${config.fontScale}"
+            }
+            ui.click("Randomize appearance", scroll = "ScrollView")
+            ui.requireControl("Randomized preview · 1")
+            ui.requireControl("Reroll") { it.isEnabled }
+            ui.click("Lock keys", scroll = "ScrollView")
+            ui.requireControl("Lock keys") { it.isCheckable && it.isChecked }
+            ui.click("Lock density", scroll = "ScrollView")
+            ui.requireControl("Lock density") { it.isChecked }
+            ui.screenshot("compact-lock-controls")
+            ui.click("Reroll", scroll = "ScrollView")
+            ui.requireControl("Randomized preview · 2")
+            ui.requireControl("Undo") { it.isEnabled }
+            ui.screenshot("compact-reroll-controls")
+            ui.requireControl("Lock keys") { it.isChecked }
+            ui.requireControl("Lock density") { it.isChecked }
+
+            // The entire editor, including the transactional footer, must remain reachable.
+            ui.requireControl("Save as new") { it.isEnabled }
+            ui.requireControl("Save") { it.isEnabled }
+            ui.requireControl("Save & activate") { it.isEnabled }
+            ui.requireControl("Cancel") { it.isEnabled }
+            ui.screenshot("compact-save-footer")
+            check(store.active() == active && store.profiles() == before)
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.click("Discard")
+            ui.await("compact random draft discarded") { ui.visibleName("+ Create custom profile") }
+            check(store.active() == active && store.profiles() == before)
+            report.appendLine("PASS large-text landscape editor scrolls to reroll, locks, all save actions and Cancel; random draft remains unsaved")
+        } finally {
+            instrumentation.runOnMainSync { manager.finish() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
     private class EditorUi(private val instrumentation: Instrumentation) {
         private val automation = instrumentation.uiAutomation
+
+        fun screenshot(name: String) {
+            instrumentation.waitForIdleSync()
+            val bitmap = checkNotNull(automation.takeScreenshot()) { "Missing screenshot: $name" }
+            try {
+                instrumentation.targetContext.openFileOutput("instrument-personalization-$name.png", 0).use {
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Screenshot failed: $name" }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
 
         private fun walk(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
             yield(root)

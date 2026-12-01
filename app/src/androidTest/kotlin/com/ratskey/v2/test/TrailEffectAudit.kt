@@ -55,4 +55,47 @@ internal object TrailEffectAudit {
             check(paintCount() == 0)
         } finally { bitmap.recycle() }
     }
+    /** Warmed, bounded two-trail software Canvas workload on the dedicated emulator.
+     * ART counters are process-wide, not exact per-frame allocations or phone GPU timings.
+     */
+    fun profile(): String {
+        val bitmap = Bitmap.createBitmap(1080, 420, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val renderer = GestureTrailRenderer(3f)
+        val paths = List(2) { finger ->
+            Path().apply {
+                moveTo(10f, 40f + finger * 170)
+                repeat(1023) { i ->
+                    lineTo(10f + (i % 50) * 21f, 40f + finger * 170 + (i % 11) * 12f)
+                }
+            }
+        }
+        val base = AppearanceProfile()
+        fun allocated() = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
+        fun run(label: String, first: com.ratskey.v2.data.TrailSettings, second: com.ratskey.v2.data.TrailSettings): String {
+            fun frame() {
+                bitmap.eraseColor(Color.TRANSPARENT)
+                renderer.draw(canvas, paths[0], first)
+                renderer.draw(canvas, paths[1], second)
+            }
+            repeat(15) { frame() }
+            val before = allocated()
+            val samples = LongArray(60) {
+                val start = System.nanoTime()
+                frame()
+                System.nanoTime() - start
+            }.sortedArray()
+            val after = allocated()
+            val bytes = if (before != null && after != null && after >= before) (after - before).toString() else "unavailable"
+            return "$label: p50=${samples[30] / 1_000_000.0} ms, p95=${samples[56] / 1_000_000.0} ms, max=${samples.last() / 1_000_000.0} ms, ART process allocated bytes=$bytes (60 frames)"
+        }
+        return try {
+            listOf(
+                "PROFILE software Canvas 1080x420 / two 1024-point paths, warmed, emulator only",
+                run("Classic", base.firstTrail, base.secondTrail),
+                run("Neon + Emoji with glow", base.firstTrail.copy(style = TrailStyle.NEON, glow = 100, thicknessDp = 12f),
+                    base.secondTrail.copy(style = TrailStyle.EMOJI, glow = 100, particleSizeDp = 32f, spacingDp = 6f, glyph = "✨|🦝|🐾")),
+            ).joinToString("\n")
+        } finally { bitmap.recycle() }
+    }
 }
