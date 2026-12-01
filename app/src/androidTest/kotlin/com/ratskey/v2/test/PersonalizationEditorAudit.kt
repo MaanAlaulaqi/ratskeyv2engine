@@ -1,0 +1,194 @@
+package com.ratskey.v2.test
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import com.ratskey.v2.data.FontCatalog
+import com.ratskey.v2.data.SymbolDensity
+import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.data.TrailStyle
+import com.ratskey.v2.ui.ThemeManagerActivity
+
+/** Drives the actual profile editor through accessibility instead of calling editor internals. */
+internal object PersonalizationEditorAudit {
+    fun run(instrumentation: Instrumentation, report: StringBuilder) {
+        val store = ThemeStore(instrumentation.targetContext)
+        val active = store.active()
+        val before = store.profiles()
+        val suffix = SystemClock.uptimeMillis()
+        val cancelled = "PN04 discard $suffix"
+        val saved = "PN04 save $suffix"
+        val manager = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, ThemeManagerActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        val ui = EditorUi(instrumentation)
+
+        fun assertUnchanged() {
+            check(store.active() == active) { "Draft changed the active profile" }
+            check(store.profiles() == before) { "Draft changed persisted profiles" }
+        }
+
+        fun create(name: String) {
+            ui.click("+ Create custom profile")
+            ui.setText(name)
+            ui.click("Save")
+            ui.await("editor title $name") { ui.visibleName(name) }
+            assertUnchanged()
+            check(store.original(name) == null) { "Draft persisted an original before Save" }
+        }
+
+        try {
+            create(cancelled)
+            ui.click("Trails", scroll = "HorizontalScrollView")
+            ui.click("Style · ", prefix = true, scroll = "ScrollView")
+            ui.click("Dotted", scroll = "ListView")
+            assertUnchanged()
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.click("Discard")
+            ui.await("return to library") { ui.visibleName("+ Create custom profile") }
+            assertUnchanged()
+            check(store.original(cancelled) == null)
+            report.appendLine("PASS creating and discarding a custom appearance draft does not alter the library or active profile")
+
+            create(saved)
+            val keyId = if (active.appearance.candidateFont.id == "courier-prime") "amiri" else "courier-prime"
+            val candidateId = if (keyId == "courier-prime") "amiri" else "courier-prime"
+            ui.click("Fonts", scroll = "HorizontalScrollView")
+            ui.click(FontCatalog.label(active.appearance.keyFont.id) + "  ›", scroll = "ScrollView")
+            ui.click(FontCatalog.label(keyId) + " · ", prefix = true, scroll = "ListView")
+            ui.await("selected key font") { ui.visibleName(FontCatalog.label(keyId) + "  ›") }
+            ui.click(FontCatalog.label(active.appearance.candidateFont.id) + "  ›", scroll = "ScrollView")
+            ui.click(FontCatalog.label(candidateId) + " · ", prefix = true, scroll = "ListView")
+            ui.click("Keys", scroll = "HorizontalScrollView")
+            ui.setProgress("Corner radius (dp ×10)", 90f)
+            ui.click("Trails", scroll = "HorizontalScrollView")
+            ui.click("Style · ", prefix = true, scroll = "ScrollView")
+            ui.click("Neon", scroll = "ListView")
+            ui.click("Second finger", scroll = "ScrollView")
+            ui.click("Style · ", prefix = true, scroll = "ScrollView")
+            ui.click("Emoji", scroll = "ListView")
+            ui.click("Density", scroll = "HorizontalScrollView")
+            ui.click("Density · ", prefix = true, scroll = "ScrollView")
+            ui.click("Comfortable", scroll = "ListView")
+            assertUnchanged()
+            ui.click("Save", scroll = "ScrollView")
+            ui.await("saved profile returns to library") { ui.visibleName("+ Create custom profile") }
+            val stored = store.profiles().single { it.name == saved }
+            val appearance = stored.appearance
+            check(appearance.keyFont.id == keyId) { "Key font not saved: ${appearance.keyFont}" }
+            check(appearance.candidateFont.id == candidateId) { "Candidate font not saved: ${appearance.candidateFont}" }
+            check(appearance.keys.radiusDp == 9f) { "Key radius not saved: ${appearance.keys.radiusDp}" }
+            check(appearance.firstTrail.style == TrailStyle.NEON)
+            check(appearance.secondTrail.style == TrailStyle.EMOJI)
+            check(appearance.density == SymbolDensity.COMFORTABLE)
+            check(store.original(saved) == active.copy(name = saved)) { "Reset baseline changed with edits" }
+            check(store.active() == active)
+            check(store.profiles().filterNot { it.name == saved } == before)
+            report.appendLine("PASS explicit inactive Save persists Arabic and typewriter fonts, key visuals, independent finger styles and density; original profile is untouched")
+        } finally {
+            store.delete(cancelled)
+            store.delete(saved)
+            if (store.active() != active) store.select(active.name)
+            instrumentation.runOnMainSync { manager.finish() }
+            instrumentation.waitForIdleSync()
+        }
+        assertUnchanged()
+    }
+
+    private class EditorUi(private val instrumentation: Instrumentation) {
+        private val automation = instrumentation.uiAutomation
+
+        private fun walk(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+            yield(root)
+            for (i in 0 until root.childCount) root.getChild(i)?.let { yieldAll(walk(it)) }
+        }
+
+        private fun nodes() = automation.windows.asSequence()
+            .mapNotNull { it.root }
+            .filter { it.packageName?.toString() == instrumentation.targetContext.packageName }
+            .flatMap { walk(it) }
+            .filter { it.isVisibleToUser }
+
+        private fun labels(node: AccessibilityNodeInfo) =
+            listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+
+        fun visibleName(label: String) = nodes().any { labels(it).any { text -> text.equals(label, ignoreCase = true) } }
+
+        fun await(description: String, predicate: () -> Boolean) {
+            val until = SystemClock.uptimeMillis() + 15_000
+            while (SystemClock.uptimeMillis() < until) {
+                if (predicate()) return
+                SystemClock.sleep(100)
+            }
+            error("Timed out waiting for $description; visible: ${nodes().flatMap { labels(it).asSequence() }.take(40).toList()}")
+        }
+
+        private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+            var target: AccessibilityNodeInfo? = node
+            while (target != null) {
+                if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                target = target.parent
+            }
+            return false
+        }
+
+        private fun scrollNodes(classSuffix: String, forward: Boolean): Boolean =
+            nodes().filter {
+                it.isScrollable && it.className?.toString()?.endsWith(classSuffix) == true &&
+                    // HorizontalScrollView is not the body ScrollView.
+                    (classSuffix != "ScrollView" || !it.className.toString().endsWith("HorizontalScrollView"))
+            }.any {
+                it.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            }
+
+        fun click(label: String, prefix: Boolean = false, scroll: String? = null) {
+            var forward = true
+            await("click $label") {
+                val clicked = nodes().filter { node ->
+                    labels(node).any { if (prefix) it.startsWith(label, ignoreCase = true) else it.equals(label, ignoreCase = true) }
+                }.any(::clickNode)
+                if (clicked) {
+                    instrumentation.waitForIdleSync()
+                    return@await true
+                }
+                if (scroll != null && !scrollNodes(scroll, forward)) {
+                    forward = !forward
+                    scrollNodes(scroll, forward)
+                }
+                SystemClock.sleep(200)
+                false
+            }
+        }
+
+        fun setText(value: String) {
+            await("enter profile name") {
+                nodes().firstOrNull { it.isEditable }?.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_TEXT,
+                    Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
+                ) == true
+            }
+        }
+
+        fun setProgress(label: String, value: Float) {
+            var forward = true
+            await("set $label to $value") {
+                val changed = nodes().firstOrNull { it.contentDescription?.toString() == label }
+                    ?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                        Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }) == true
+                if (changed) {
+                    instrumentation.waitForIdleSync()
+                    return@await true
+                }
+                if (!scrollNodes("ScrollView", forward)) {
+                    forward = !forward
+                    scrollNodes("ScrollView", forward)
+                }
+                SystemClock.sleep(200)
+                false
+            }
+        }
+    }
+}

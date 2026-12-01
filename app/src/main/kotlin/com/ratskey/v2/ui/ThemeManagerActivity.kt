@@ -15,6 +15,7 @@ import com.ratskey.v2.data.*
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
+import kotlin.math.roundToInt
 
 /** Profile library and a transactional editor: drafts never affect the active IME until saved. */
 class ThemeManagerActivity : Activity() {
@@ -27,6 +28,12 @@ class ThemeManagerActivity : Activity() {
     private var sample: ThemeSampleView? = null
     private var mode = 0
     private var role = 0
+    private var controlGroup = 0
+    private var finger = 0
+    private var newDraft = false
+    private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
+    private val fonts by lazy { FontRepository(this) }
+    private val groupTitles = listOf("Colors", "Fonts", "Keys", "Trails", "Density")
     private val previewTabs = mutableListOf<Button>()
     // Application chrome stays coherent independently of the draft/active keyboard colors.
     private val chrome by lazy { NativeUiTokens.from(NativeUiTokens.nearBlackTheme()) }
@@ -89,7 +96,7 @@ class ThemeManagerActivity : Activity() {
         root.addView(text(subtitle, 14f).apply { setTextColor(chrome.mutedText) })
     }
 
-    private fun frame() {
+    private fun frame(scrollAll: Boolean = false) {
         root =
             column().apply {
                 setPadding(dp(12), dp(10), dp(12), dp(12))
@@ -106,7 +113,12 @@ class ThemeManagerActivity : Activity() {
                 )
                 insets
             }
-        setContentView(root)
+        if (scrollAll) {
+            setContentView(ScrollView(this).apply {
+                isFillViewport = true
+                addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
+            })
+        } else setContentView(root)
     }
 
     private fun scrollBody() {
@@ -125,11 +137,15 @@ class ThemeManagerActivity : Activity() {
         store = ThemeStore(this)
         val restored =
             state?.getString("draft")?.let { runCatching { store.decode(it) }.getOrNull() }
-        if (restored != null && store.isCustom(restored.name)) {
+        if (restored != null && (store.isCustom(restored.name) || state?.getBoolean("newDraft") == true)) {
             draft = restored
-            baseline = store.original(restored.name) ?: restored
-            mode = state.getInt("mode").coerceIn(0, 3)
-            role = state.getInt("role").coerceIn(0, roles.lastIndex)
+            newDraft = state?.getBoolean("newDraft") == true
+            baseline = state?.getString("baseline")?.let { runCatching { store.decode(it) }.getOrNull() }
+                ?: store.original(restored.name) ?: restored
+            controlGroup = (state?.getInt("controlGroup") ?: 0).coerceIn(0, groupTitles.lastIndex)
+            finger = (state?.getInt("finger") ?: 0).coerceIn(0, 1)
+            mode = (state?.getInt("mode") ?: 0).coerceIn(0, 3)
+            role = (state?.getInt("role") ?: 0).coerceIn(0, roles.lastIndex)
             renderEditor()
         } else renderLibrary()
     }
@@ -137,6 +153,10 @@ class ThemeManagerActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         draft?.let { outState.putString("draft", store.encode(it)) }
+        baseline?.let { outState.putString("baseline", store.encode(it)) }
+        outState.putBoolean("newDraft", newDraft)
+        outState.putInt("controlGroup", controlGroup)
+        outState.putInt("finger", finger)
         outState.putInt("mode", mode)
         outState.putInt("role", role)
     }
@@ -156,6 +176,7 @@ class ThemeManagerActivity : Activity() {
     private fun renderLibrary() {
         draft = null
         baseline = null
+        newDraft = false
         keyboard = null
         sample = null
         frame()
@@ -242,9 +263,14 @@ class ThemeManagerActivity : Activity() {
             name = "${theme.name} custom ${i++}"
         }
         nameDialog("New custom profile", name) {
-            store.duplicate(theme, it, activate = false)
-            if (edit) edit(store.profiles().first { profile -> profile.name == it })
-            else renderLibrary()
+            require(it.isNotBlank() && store.profiles().none { profile -> profile.name.equals(it, true) })
+            if (edit) {
+                val copy = theme.copy(name = it)
+                edit(copy, isNew = true)
+            } else {
+                store.duplicate(theme, it, activate = false)
+                renderLibrary()
+            }
         }
     }
 
@@ -271,9 +297,12 @@ class ThemeManagerActivity : Activity() {
         }
     }
 
-    private fun edit(theme: KeyboardTheme) {
+    private fun edit(theme: KeyboardTheme, isNew: Boolean = false) {
         draft = theme
-        baseline = store.original(theme.name) ?: theme
+        newDraft = isNew
+        baseline = if (isNew) theme else store.original(theme.name) ?: theme
+        controlGroup = 0
+        finger = 0
         role = 0
         mode = 0
         renderEditor()
@@ -341,7 +370,12 @@ class ThemeManagerActivity : Activity() {
     }
 
     private fun renderEditor() {
-        frame()
+        // Keep the preview pinned for ordinary portrait use. Short or enlarged layouts
+        // instead scroll the entire editor so the controls and actions never disappear.
+        val configuration = resources.configuration
+        val scrollAll = configuration.screenHeightDp < 560 || configuration.fontScale > 1.2f
+        val rowHeight = if (scrollAll) -2 else dp(48)
+        frame(scrollAll)
         header(draft!!.name, "Custom appearance · live preview")
         val tabs = row()
         previewTabs.clear()
@@ -356,7 +390,7 @@ class ThemeManagerActivity : Activity() {
                         setPadding(0, 0, 0, 0)
                         previewTabs.add(this)
                     },
-                LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(2) },
+                LinearLayout.LayoutParams(0, rowHeight, 1f).apply { marginEnd = dp(2) },
             )
         }
         root.addView(tabs)
@@ -390,21 +424,49 @@ class ThemeManagerActivity : Activity() {
                     val (display, alpha) = layouts.names(state.language, state.layout)
                     showLayout(display, alpha)
                     theme = draft!!
+                    typography = KeyboardTypography.read(prefs, draft!!.appearance.typography)
                 }
         root.addView(keyboard, LinearLayout.LayoutParams(-1, dp(150)))
         sample = ThemeSampleView(this, draft!!).apply { visibility = View.GONE }
         root.addView(sample, LinearLayout.LayoutParams(-1, dp(150)))
         showPreview()
-        scrollBody()
+        val groups = row()
+        val groupScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(groups)
+        }
+        groupTitles.forEachIndexed { index, name ->
+            groups.addView(action(name) {
+                controlGroup = index
+                for (i in 0 until groups.childCount) {
+                    val button = groups.getChildAt(i) as Button
+                    button.isSelected = controlGroup == i
+                    button.background = controlSurface(controlGroup == i)
+                    button.setTextColor(if (controlGroup == i) chrome.selectedText else chrome.primaryText)
+                }
+                if (controlGroup in 1..3) mode = 0
+                if (controlGroup == 4) mode = 1
+                showPreview()
+                renderControls()
+            }.apply {
+                isSelected = controlGroup == index
+                background = controlSurface(controlGroup == index)
+                setTextColor(if (controlGroup == index) chrome.selectedText else chrome.primaryText)
+            }, LinearLayout.LayoutParams(-2, rowHeight))
+        }
+        root.addView(groupScroll)
+        if (scrollAll) {
+            body = column()
+            root.addView(body, LinearLayout.LayoutParams(-1, -2))
+        } else scrollBody()
         renderControls()
         val actions = row()
-        actions.addView(action("Cancel") { discard() }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        actions.addView(action("Cancel") { discard() }, LinearLayout.LayoutParams(0, rowHeight, 1f))
+        actions.addView(action("Save") { saveDraft(false) },
+            LinearLayout.LayoutParams(0, rowHeight, 1f))
         actions.addView(
-            action("Save & activate") {
-                store.save(draft!!)
-                renderLibrary()
-            },
-            LinearLayout.LayoutParams(0, dp(48), 1f),
+            action("Save & activate") { saveDraft(true) },
+            LinearLayout.LayoutParams(0, rowHeight, 1.6f),
         )
         root.addView(actions)
     }
@@ -415,6 +477,7 @@ class ThemeManagerActivity : Activity() {
             button.background = controlSurface(i == mode)
             button.setTextColor(if (i == mode) chrome.selectedText else chrome.primaryText)
         }
+        keyboard?.setTrailPreviewEnabled(mode == 0 && controlGroup == 3)
         keyboard?.visibility = if (mode == 0) View.VISIBLE else View.GONE
         sample?.visibility = if (mode == 0) View.GONE else View.VISIBLE
         sample?.mode = mode
@@ -423,18 +486,25 @@ class ThemeManagerActivity : Activity() {
 
     private fun refreshPreview() {
         keyboard?.theme = draft!!
+        keyboard?.typography = KeyboardTypography.read(prefs, draft!!.appearance.typography)
         sample?.theme = draft!!
         sample?.invalidate()
     }
 
     private fun renderControls() {
         body.removeAllViews()
+        when (controlGroup) {
+            1 -> { renderFonts(); return }
+            2 -> { renderKeys(); return }
+            3 -> { renderTrails(); return }
+            4 -> { renderDensity(); return }
+        }
         body.addView(
             action("Apply palette preset ›") {
                 AlertDialog.Builder(this)
                     .setTitle("Palette presets")
                     .setItems(store.presets.map { it.name }.toTypedArray()) { _, i ->
-                        draft = store.presets[i].copy(name = draft!!.name)
+                        draft = store.presets[i].copy(name = draft!!.name, appearance = draft!!.appearance)
                         refreshPreview()
                         renderControls()
                     }
@@ -444,7 +514,7 @@ class ThemeManagerActivity : Activity() {
         body.addView(
             action("Reset to original ›") {
                 AlertDialog.Builder(this)
-                    .setTitle("Reset profile colors?")
+                    .setTitle("Reset profile appearance?")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Reset") { _, _ ->
                         draft = baseline
@@ -483,6 +553,189 @@ class ThemeManagerActivity : Activity() {
                 if (i < 3) renderFill()
             }
         }
+    }
+
+    private fun saveDraft(activate: Boolean) {
+        val current = draft ?: return
+        if (newDraft) {
+            if (store.profiles().any { it.name.equals(current.name, true) }) {
+                Toast.makeText(this, "That profile name is already in use", Toast.LENGTH_SHORT).show()
+                return
+            }
+            // Retain the untouched origin for Reset; neither write occurs before explicit Save.
+            store.duplicate(baseline ?: current, current.name, activate = false)
+        }
+        store.save(current, activate)
+        renderLibrary()
+    }
+
+    private fun editAppearance(change: (AppearanceProfile) -> AppearanceProfile) {
+        val current = draft ?: return
+        draft = current.copy(appearance = change(current.appearance).normalized())
+        refreshPreview()
+    }
+
+    private fun <T> choose(title: String, items: List<T>, label: (T) -> String, selected: T, onSelect: (T) -> Unit) {
+        AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(items.map(label).toTypedArray(), items.indexOf(selected)) { dialog, index ->
+                onSelect(items[index])
+                dialog.dismiss()
+                renderControls()
+            }
+            .setNegativeButton("Cancel", null).show().also(::styleDialog)
+    }
+
+    private fun fontControl(title: String, choice: FontChoice, update: (FontChoice) -> Unit) {
+        section(title)
+        val face = fonts.resolve(choice)
+        val specimen = if (FontCatalog.find(choice.id)?.supportsArabic == true) "سلام · Aa · 123" else "Aa · typewriter · 123"
+        body.addView(text(specimen, 24f).apply { typeface = face })
+        body.addView(action("${FontCatalog.label(choice.id)}  ›") {
+            val ids = FontCatalog.ids
+            // List adapter creates only a small window of sample views rather than loading the full catalog.
+            val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_single_choice, ids) {
+                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                    val item = super.getView(position, convertView, parent) as TextView
+                    val id = getItem(position) ?: FontChoice.SYSTEM
+                    val specimen = if (FontCatalog.find(id)?.supportsArabic == true) "سلام · Aa 123" else "Aa 123"
+                    item.text = "${FontCatalog.label(id)} · $specimen"
+                    item.typeface = fonts.resolve(FontChoice(id, 400))
+                    item.setTextColor(chrome.primaryText)
+                    return item
+                }
+            }
+            AlertDialog.Builder(this).setTitle(title)
+                .setSingleChoiceItems(adapter, ids.indexOf(choice.id)) { dialog, index ->
+                    val id = ids[index]
+                    val weight = FontCatalog.find(id)?.supportedWeight(choice.weight) ?: choice.weight
+                    update(FontChoice(id, weight))
+                    dialog.dismiss()
+                    renderControls()
+                }
+                .setNegativeButton("Cancel", null).show().also(::styleDialog)
+        })
+        val entry = FontCatalog.find(choice.id)
+        val min = entry?.minWeight ?: 100
+        val max = entry?.maxWeight ?: 900
+        if (min == max) body.addView(text("Regular · $min (fixed face)", 13f))
+        else slider("Weight", min, max, choice.weight.coerceIn(min, max)) { update(choice.copy(weight = it)) }
+    }
+
+    private fun renderFonts() {
+        val appearance = draft!!.appearance
+        fontControl("Key label font", appearance.keyFont) { choice ->
+            editAppearance { it.copy(keyFont = choice) }
+        }
+        fontControl("Candidate and toolbar font", appearance.candidateFont) { choice ->
+            editAppearance { it.copy(candidateFont = choice) }
+        }
+        section("Typography size")
+        val inherited = appearance.typography == null
+        body.addView(action(if (inherited) "Device default sizes · Override for this profile" else "Profile sizes · Use device defaults") {
+            val t = KeyboardTypography.read(prefs)
+            editAppearance { it.copy(typography = if (inherited) ProfileTypography(t.keySp, t.hintSp, t.candidateSp, t.toolbarSp) else null) }
+            renderControls()
+        })
+        if (inherited) {
+            body.addView(text("This profile follows device-wide typography settings.", 14f))
+            return
+        }
+        val typography = appearance.typography!!
+        fun change(block: (ProfileTypography) -> ProfileTypography) {
+            editAppearance { it.copy(typography = block(it.typography ?: typography)) }
+        }
+        slider("Key labels (sp)", 14, 64, typography.keySp) { v -> change { it.copy(keySp = v) } }
+        slider("Hints (sp)", 9, 16, typography.hintSp) { v -> change { it.copy(hintSp = v) } }
+        slider("Candidates (sp)", 14, 24, typography.candidateSp) { v -> change { it.copy(candidateSp = v) } }
+        slider("Toolbar (sp)", 12, 19, typography.toolbarSp) { v -> change { it.copy(toolbarSp = v) } }
+    }
+
+    private fun renderKeys() {
+        section("Key visuals")
+        body.addView(text("These change the painted key only; the touch targets stay the same.", 14f))
+        val keys = draft!!.appearance.keys
+        slider("Corner radius (dp ×10)", 0, 180, (keys.radiusDp * 10).roundToInt()) { v ->
+            editAppearance { it.copy(keys = it.keys.copy(radiusDp = v / 10f)) }
+        }
+        slider("Key gap (dp ×10)", 0, 50, (keys.gapDp * 10).roundToInt()) { v ->
+            editAppearance { it.copy(keys = it.keys.copy(gapDp = v / 10f)) }
+        }
+        slider("Outline width (dp ×10)", 0, 30, (keys.borderDp * 10).roundToInt()) { v ->
+            editAppearance { it.copy(keys = it.keys.copy(borderDp = v / 10f)) }
+        }
+    }
+
+    private fun currentTrail(): TrailSettings = draft!!.appearance.trail(finger)
+
+    private fun editTrail(change: (TrailSettings) -> TrailSettings) {
+        editAppearance {
+            if (finger == 0) it.copy(firstTrail = change(it.firstTrail)) else it.copy(secondTrail = change(it.secondTrail))
+        }
+    }
+
+    private fun renderTrails() {
+        section("Finger trails")
+        val fingers = row()
+        listOf("First finger", "Second finger").forEachIndexed { i, name ->
+            fingers.addView(action(name) { finger = i; renderControls() }.apply {
+                isSelected = finger == i
+                background = controlSurface(finger == i)
+                setTextColor(if (finger == i) chrome.selectedText else chrome.primaryText)
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }
+        body.addView(fingers)
+        val trail = currentTrail()
+        fun styleLabel(s: TrailStyle) = s.name.lowercase().replaceFirstChar { it.uppercase() }
+        body.addView(action("Style · ${styleLabel(trail.style)}  ›") {
+            choose("Trail style", TrailStyle.entries, ::styleLabel, trail.style) { next ->
+                editTrail {
+                    it.copy(style = next, glow = if (next == TrailStyle.NEON && it.glow == 0) 65 else it.glow)
+                }
+            }
+        })
+        body.addView(action("Trail color · " + String.format("#%08X", trail.color)) {
+            pickThemeColor(this, "Trail color", currentTrail().color, true) { value ->
+                editTrail { it.copy(color = value) }
+                renderControls()
+            }
+        })
+        slider("Thickness (dp ×10)", 10, 120, (trail.thicknessDp * 10).roundToInt()) { v -> editTrail { it.copy(thicknessDp = v / 10f) } }
+        slider("Particle size (dp ×10)", 40, 320, (trail.particleSizeDp * 10).roundToInt()) { v -> editTrail { it.copy(particleSizeDp = v / 10f) } }
+        slider("Opacity (%)", 0, 100, trail.opacity) { v -> editTrail { it.copy(opacity = v) } }
+        slider("Glow (%)", 0, 100, trail.glow) { v -> editTrail { it.copy(glow = v) } }
+        slider("Spacing (dp ×10)", 60, 400, (trail.spacingDp * 10).roundToInt()) { v -> editTrail { it.copy(spacingDp = v / 10f) } }
+        slider("Fade (ms; 0 = legacy lifetime)", 0, 1200, trail.fadeMs) { v -> editTrail { it.copy(fadeMs = v) } }
+        body.addView(action("Decorative characters · ${trail.glyph}") {
+            val input = EditText(this).apply { setSingleLine(true); setText(currentTrail().glyph); selectAll() }
+            AlertDialog.Builder(this).setTitle("Trail characters or emoji")
+                .setMessage("Separate alternating stamps with |, e.g. ✨|🦝|🐾. Up to 24 code points.")
+                .setView(input).setNegativeButton("Cancel", null)
+                .setPositiveButton("Apply") { _, _ -> editTrail { it.copy(glyph = input.text.toString()) }; renderControls() }
+                .show().also(::styleDialog)
+        })
+        body.addView(Switch(this).apply {
+            text = "Reduced motion"
+            setTextColor(chrome.primaryText)
+            isChecked = draft!!.appearance.reducedMotion
+            setOnCheckedChangeListener { _, checked -> editAppearance { it.copy(reducedMotion = checked) } }
+        })
+    }
+
+    private fun renderDensity() {
+        section("Symbol density")
+        val density = draft!!.appearance.density
+        val choices: List<SymbolDensity?> = listOf(null, SymbolDensity.COMPACT, SymbolDensity.COMFORTABLE)
+        fun label(value: SymbolDensity?) = when (value) {
+            null -> "Device default"
+            SymbolDensity.COMPACT -> "Compact"
+            SymbolDensity.COMFORTABLE -> "Comfortable"
+        }
+        body.addView(action("Density · ${label(density)}  ›") {
+            choose("Symbol density", choices, ::label, density) { selected ->
+                editAppearance { it.copy(density = selected) }
+            }
+        })
+        body.addView(text("Preview the picker to compare spacing and symbol size.", 14f))
     }
 
     private fun renderFill() {

@@ -58,9 +58,17 @@ object FontCatalog {
         FontEntry("archivo", "Archivo", "Sans", 100, 900, true, false),
         FontEntry("lexend", "Lexend", "Sans", 100, 900, true, false),
         FontEntry("poppins", "Poppins", "Sans", 400, 400, true, false),
+        FontEntry("amiri", "Amiri", "Arabic", 400, 400, true, true),
+        FontEntry("cairo", "Cairo", "Arabic", 200, 900, true, true),
+        FontEntry("tajawal", "Tajawal", "Arabic", 400, 400, true, true),
+        FontEntry("almarai", "Almarai", "Arabic", 400, 400, true, true),
+        FontEntry("reem-kufi", "Reem Kufi", "Arabic", 400, 700, true, true),
+        FontEntry("aref-ruqaa", "Aref Ruqaa", "Arabic", 400, 400, true, true),
+        FontEntry("noto-kufi-arabic", "Noto Kufi Arabic", "Arabic", 100, 900, true, true),
+        FontEntry("markazi-text", "Markazi Text", "Arabic", 400, 700, true, true),
     )
     private val byId = entries.associateBy(FontEntry::id)
-    /** Includes the original Android system face, not counted among the bundled 34 families. */
+    /** Includes the original Android system face, not counted among the bundled families. */
     val ids: List<String> = listOf(SYSTEM_ID) + entries.map(FontEntry::id)
     fun find(id: String): FontEntry? = byId[id]
     fun label(id: String): String = find(id)?.label ?: "System"

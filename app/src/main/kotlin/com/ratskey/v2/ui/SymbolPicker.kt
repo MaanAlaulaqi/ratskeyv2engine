@@ -241,8 +241,12 @@ class SymbolPicker(
     private fun pickerMetrics(widthPx: Int) = NativeUiTokens.pickerGrid(
         (widthPx / resources.displayMetrics.density).roundToInt(),
         emotes = currentMode == "emotes",
-        density = if (preferences.getString("picker_density", "compact") == "comfortable")
-            PickerDensity.COMFORTABLE else PickerDensity.COMPACT,
+        density = when (theme.appearance.density) {
+            com.ratskey.v2.data.SymbolDensity.COMPACT -> PickerDensity.COMPACT
+            com.ratskey.v2.data.SymbolDensity.COMFORTABLE -> PickerDensity.COMFORTABLE
+            null -> if (preferences.getString("picker_density", "compact") == "comfortable")
+                PickerDensity.COMFORTABLE else PickerDensity.COMPACT
+        },
         fontScale = resources.configuration.fontScale,
     )
 

@@ -7,7 +7,7 @@ import org.junit.Test
 
 class FontCatalogTest {
     @Test fun distinctCatalogEntriesAndWeights() {
-        assertTrue(FontCatalog.entries.size >= 30)
+        assertTrue(FontCatalog.entries.size >= 42)
         assertEquals(FontCatalog.entries.size, FontCatalog.entries.map { it.id }.toSet().size)
         assertEquals(FontCatalog.entries.size, FontCatalog.entries.map { it.label }.toSet().size)
         assertEquals(FontCatalog.entries.size + 1, FontCatalog.ids.size)
@@ -19,6 +19,14 @@ class FontCatalogTest {
         assertNotNull(FontCatalog.find("noto-sans-mono"))
         assertTrue(FontCatalog.find("noto-sans-arabic")!!.supportsArabic)
         assertTrue(FontCatalog.find("noto-naskh-arabic")!!.supportsArabic)
+        val additionalArabic = FontCatalog.entries.filter { it.category == "Arabic" }
+        assertTrue(additionalArabic.size >= 8)
+        assertTrue(additionalArabic.all { it.supportsArabic })
+        assertTrue(additionalArabic.map { it.id }.containsAll(
+            listOf("amiri", "cairo", "tajawal", "almarai", "reem-kufi",
+                "aref-ruqaa", "noto-kufi-arabic", "markazi-text"),
+        ))
+
         assertEquals(400, FontCatalog.find("courier-prime")!!.supportedWeight(900))
         for (entry in FontCatalog.entries) {
             assertTrue(entry.id.matches(Regex("[a-z0-9-]+")))

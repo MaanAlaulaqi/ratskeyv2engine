@@ -369,7 +369,7 @@ class GestureKeyboardView(
     }
 
     private fun rebuildVisuals() {
-        val gap = density * 1.5f
+        val preferredGap = density * theme.appearance.keys.normalized().gapDp
         val board =
             RectF(
                 0f,
@@ -384,6 +384,8 @@ class GestureKeyboardView(
         visualKeys =
             display?.keys.orEmpty().map { key ->
                 val g = key.geometry
+                // Appearance changes shrink only the painted rectangle, never the hit box.
+                val gap = minOf(preferredGap, (minOf(g.width, g.height) - 1f).coerceAtLeast(0f) / 2f)
                 val rect = RectF(g.x + gap, g.y + gap, g.x + g.width - gap, g.y + g.height - gap)
                 val fill =
                     if (key.spec.code < 0 || key.spec.code == 10) theme.functionFill
@@ -518,6 +520,8 @@ class GestureKeyboardView(
             return
         }
         val focusedKey = if (virtualKeysDelegate.isInitialized()) virtualKeys.focusedKey else null
+        val keyStyle = theme.appearance.keys
+        val borderWidth = density * keyStyle.borderDp
         for (visual in visualKeys) {
             val key = visual.key
             val pressed =
@@ -530,28 +534,29 @@ class GestureKeyboardView(
                 }
             paint.style = Paint.Style.FILL
             val rect = visual.rect
-            canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
+            val corner = minOf(keyStyle.radiusDp * density, rect.width() / 2f, rect.height() / 2f)
+                .coerceAtLeast(0f)
+            canvas.drawRoundRect(rect, corner, corner, paint)
             if (!pressed && visual.shader != null) {
                 paint.shader = visual.shader
                 paint.color = Color.WHITE
-                canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
+                canvas.drawRoundRect(rect, corner, corner, paint)
                 paint.shader = null
             }
             val shiftKey = key.spec.code == -1
             val shiftMode = if (shiftKey) events.shiftMode() else ShiftMode.OFF
             if (shiftKey && shiftMode == ShiftMode.LOCKED) {
                 paint.color = ShiftIndicator.LOCKED_OVERLAY
-                canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
+                canvas.drawRoundRect(rect, corner, corner, paint)
             }
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = density * .7f
+            paint.strokeWidth = borderWidth
             paint.color = theme.border
-            canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density, NativeUiTokens.keyVisualCornerDp * density, paint)
+            if (borderWidth > 0f) canvas.drawRoundRect(rect, corner, corner, paint)
             if (key === focusedKey) {
                 paint.strokeWidth = density * 2
                 paint.color = theme.accent
-                canvas.drawRoundRect(rect, NativeUiTokens.keyVisualCornerDp * density,
-                    NativeUiTokens.keyVisualCornerDp * density, paint)
+                canvas.drawRoundRect(rect, corner, corner, paint)
             }
             paint.style = Paint.Style.FILL
             paint.color = theme.text

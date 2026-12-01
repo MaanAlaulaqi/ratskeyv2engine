@@ -127,6 +127,12 @@ class SetupActivity : Activity() {
                 }
             }
         )
+        appearance.addView(TextView(this).apply {
+            text = "Device-wide text size and symbol density apply to profiles that inherit defaults. Edit per-profile overrides in Theme profiles."
+            textSize = 12f
+            setTextColor(chrome.mutedText)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        })
         densityButton = button("") { chooseDensity() }
         appearance.addView(densityButton)
         heightButton = button("") {

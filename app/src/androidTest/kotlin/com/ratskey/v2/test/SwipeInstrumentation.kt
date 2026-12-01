@@ -30,6 +30,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var motionReplayOnly = false
     private var coreAuditOnly = false
     private var polishAuditOnly = false
+    private var personalizationAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -42,6 +43,7 @@ class SwipeInstrumentation : Instrumentation() {
         coreAuditOnly = arguments?.getString("coreAuditOnly") == "true"
         polishAuditOnly = arguments?.getString("polishAuditOnly") == "true"
         formattingAuditOnly = arguments?.getString("formattingAuditOnly") == "true"
+        personalizationAuditOnly = arguments?.getString("personalizationAuditOnly") == "true"
         start()
     }
 
@@ -58,9 +60,11 @@ class SwipeInstrumentation : Instrumentation() {
             runOnMainSync { AppearanceProfileAudit.run(targetContext) }
             report.appendLine("PASS personalized appearance JSON, legacy and malformed fallback, profile persistence and global preferences")
             runOnMainSync { FontLibraryAudit.run(targetContext) }
-            report.appendLine("PASS 34 licensed offline font families, fallback and unchanged recognition geometry")
+            report.appendLine("PASS ${com.ratskey.v2.data.FontCatalog.entries.size} licensed offline font families, fallback and unchanged recognition geometry")
             runOnMainSync { TrailEffectAudit.run() }
             report.appendLine("PASS all decorative trail styles and pixel-exact Classic rendering")
+            runOnMainSync { AppearanceVisualAudit.run(targetContext) }
+            report.appendLine("PASS per-profile key paint and density controls preserve recognition geometry")
             if (!coreAuditOnly && !polishAuditOnly) LanguageAudit.run(targetContext, report)
             runLayoutPreferenceAudit()
             if (languageAuditOnly) {
@@ -105,6 +109,11 @@ class SwipeInstrumentation : Instrumentation() {
                     runTypographyAudit(activity)
                 } else runLiveLanguageAudit(normal)
                 runOnMainSync { activity.finish() }
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
+            PersonalizationEditorAudit.run(this, report)
+            if (personalizationAuditOnly) {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
             }

@@ -28,7 +28,7 @@ internal object FontLibraryAudit {
         check(repository.resolve(FontChoice()) === Typeface.DEFAULT)
         check(repository.resolve(FontChoice("../../untrusted-path")) === Typeface.DEFAULT)
         check(repository.resolve(FontChoice("unknown-font")) === Typeface.DEFAULT)
-        check(FontCatalog.entries.size >= 30)
+        check(FontCatalog.entries.size >= 42)
         for (entry in FontCatalog.entries) {
             val choice = FontChoice(entry.id)
             val face = repository.resolve(choice)
@@ -42,6 +42,21 @@ internal object FontLibraryAudit {
                     "No glyph/fallback for ${entry.id}: $label"
                 }
                 check(paint.measureText(label) > 0) { "Zero-width label: ${entry.id}" }
+            }
+        }
+        val additionalArabic = FontCatalog.entries.filter { it.category == "Arabic" && it.supportsArabic }
+        check(additionalArabic.size >= 8)
+        for (entry in additionalArabic) {
+            val choice = FontChoice(entry.id)
+            val face = repository.resolve(choice)
+            check(repository.resolveForText(choice, "سلام") === face) {
+                "Selected Arabic family fell back despite verified native script: ${entry.id}"
+            }
+            paint.typeface = face
+            for (cp in (0x0621..0x063A).toList() + (0x0641..0x064A).toList()) {
+                check(paint.hasGlyph(String(Character.toChars(cp)))) {
+                    "Arabic letter missing for ${entry.id}: U+${cp.toString(16)}"
+                }
             }
         }
         check(FontRepository.cachedFaceCount() <= FontRepository.MAX_CACHED_FACES)
@@ -63,7 +78,7 @@ internal object FontLibraryAudit {
             override fun onLongPress(key: PositionedKey, capital: Boolean) = false
         }
         val theme = KeyboardTheme.carbon()
-        val fonts = listOf("courier-prime", "noto-sans", "press-start-2p", "noto-naskh-arabic")
+        val fonts = listOf("courier-prime", "noto-sans", "press-start-2p", "noto-naskh-arabic", "amiri", "cairo")
         for (languageCode in listOf("en", "ar")) {
             val language = layouts.language(languageCode)
             for (width in listOf(1080, 420)) {
