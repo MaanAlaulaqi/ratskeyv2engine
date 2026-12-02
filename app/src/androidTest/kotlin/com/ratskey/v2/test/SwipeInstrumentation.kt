@@ -41,6 +41,8 @@ class SwipeInstrumentation : Instrumentation() {
     private var symbolHistoryAuditOnly = false
     private var dashboardAuditOnly = false
     private var galleryAuditOnly = false
+    private var settingsAppearanceAuditOnly = false
+    private var trackpadAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -62,6 +64,8 @@ class SwipeInstrumentation : Instrumentation() {
         symbolHistoryAuditOnly = arguments?.getString("symbolHistoryAuditOnly") == "true"
         dashboardAuditOnly = arguments?.getString("dashboardAuditOnly") == "true"
         galleryAuditOnly = arguments?.getString("galleryAuditOnly") == "true"
+        settingsAppearanceAuditOnly = arguments?.getString("settingsAppearanceAuditOnly") == "true"
+        trackpadAuditOnly = arguments?.getString("trackpadAuditOnly") == "true"
         start()
     }
 
@@ -78,6 +82,16 @@ class SwipeInstrumentation : Instrumentation() {
 
     override fun onStart() {
         try {
+            if (trackpadAuditOnly) {
+                runOnMainSync { report.appendLine(TrackpadSelectionAudit.run(targetContext)) }
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
+            if (settingsAppearanceAuditOnly) {
+                SettingsAppearanceAudit.run(this, report)
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             if (galleryAuditOnly) {
                 GalleryPreviewAudit.run(this, report)
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
@@ -102,6 +116,7 @@ class SwipeInstrumentation : Instrumentation() {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
             }
+            runOnMainSync { report.appendLine(TrackpadSelectionAudit.run(targetContext)) }
             runOnMainSync { RawEditorAudit.run(targetContext) }
             report.appendLine("PASS opt-in strict literal commits/control keys without composing, reads or duplicate fallback; detached sessions emit no input")
             runOnMainSync { TerminalCompatibilityAudit.run(targetContext) }
@@ -206,6 +221,7 @@ class SwipeInstrumentation : Instrumentation() {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
             }
+            SettingsAppearanceAudit.run(this, report)
             val themeStore = com.ratskey.v2.data.ThemeStore(targetContext)
             val activeTheme = themeStore.active()
             val testName = "Emulator profile " + SystemClock.uptimeMillis()
@@ -295,8 +311,10 @@ class SwipeInstrumentation : Instrumentation() {
                         ) == true
                 }
                 clickLabel("Apply")
-                clickLabel("Save")
-                clickLabel("Save & activate")
+                await("role sheet dismissed") {
+                    nodes().none { it.contentDescription?.toString() == "Brightness" }
+                }
+                clickLabel("Apply")
                 await("saved picker color") { themeStore.active().deck == 0xff123456.toInt() }
                 runOnMainSync { manager.finish() }
                 report.appendLine(
@@ -2806,7 +2824,7 @@ class SwipeInstrumentation : Instrumentation() {
             val password = activity.findViewById<EditText>(android.R.id.edit)
             runOnMainSync {
                 check(!normal.isShown && !password.isShown) { "Test input should begin collapsed" }
-                check(findLabel(activity.window.decorView, "RatsKey is active") != null)
+                check(findLabel(activity.window.decorView, "RatsKey is active") == null) { "Active setup banner should be hidden" }
             }
             click("Test input")
             runOnMainSync {
@@ -2826,8 +2844,8 @@ class SwipeInstrumentation : Instrumentation() {
             }
             click("Test input")
             runOnMainSync { check(!normal.isShown && !password.isShown) }
-            report.appendLine("PASS dashboard active status and collapsible normal/password modes with isolated non-saved buffers")
-            for (label in listOf("Language & layout", "Typing & gestures", "Appearance", "Sound & haptics", "System & privacy")) {
+            report.appendLine("PASS dashboard hides redundant active status and collapsible normal/password modes with isolated non-saved buffers")
+            for (label in listOf("Language & layout", "Typing & gestures", "Appearance", "Sound & haptics", "System & privacy", "About")) {
                 val detail = openSettingsPage(activity, SettingsCategoryActivity::class.java, label)
                 runOnMainSync {
                     check(findLabel(detail.window.decorView, label) != null) { "Wrong category page: $label" }
@@ -2837,7 +2855,7 @@ class SwipeInstrumentation : Instrumentation() {
             }
             val field = openSettingsPage(activity, FieldConfigurationActivity::class.java, "Per text field type configuration")
             runOnMainSync { field.finish() }
-            report.appendLine("PASS all six settings dashboard categories open their dedicated pages and return")
+            report.appendLine("PASS all settings dashboard categories including About open their dedicated pages and return")
         } finally {
             runOnMainSync { activity.finish() }
         }

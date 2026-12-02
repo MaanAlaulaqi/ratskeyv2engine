@@ -17,7 +17,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.*
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.view.Gravity
@@ -38,6 +37,10 @@ open class ThemeManagerPage : Activity() {
     private lateinit var body: LinearLayout
     private var draft: KeyboardTheme? = null
     private var baseline: KeyboardTheme? = null
+    // Distinct from the reset baseline: only the last successful save determines dirty state.
+    private var savedDraft: KeyboardTheme? = null
+    private var randomNamePending = false
+    private var editorTitle: TextView? = null
     private var keyboard: GestureKeyboardView? = null
     private var sample: ThemeSampleView? = null
     private var mode = 0
@@ -69,12 +72,6 @@ open class ThemeManagerPage : Activity() {
             isBaselineAligned = false
         }
 
-    private fun surface(color: Int, radius: Int = SettingsTokens.CARD_RADIUS) =
-        GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
-        }
-
     private fun text(value: String, size: Float = 16f) =
         TextView(this).apply {
             text = value
@@ -98,11 +95,11 @@ open class ThemeManagerPage : Activity() {
                 LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(2), dp(3), dp(2), dp(3)) }
         }
 
-    private fun controlSurface(selected: Boolean): RippleDrawable {
-        val shape = surface(if (selected) chrome.selectedSurface else chrome.contentSurface)
-        if (selected) shape.setStroke(dp(1), chrome.highlightText)
-        return RippleDrawable(ColorStateList.valueOf(chrome.pressedSurface), shape, null)
-    }
+    private fun controlSurface(selected: Boolean): RippleDrawable =
+        SettingsChrome(this, chrome).ripple(
+            if (selected) chrome.selectedSurface else chrome.contentSurface,
+            stroke = if (selected) chrome.highlightText else null,
+        )
 
     private fun styleDialog(dialog: AlertDialog) = SettingsChrome(this, chrome).styleDialog(dialog)
 
@@ -143,7 +140,9 @@ open class ThemeManagerPage : Activity() {
     }
 
     override fun onCreate(state: Bundle?) {
+        SettingsChrome.applyActivityTheme(this)
         super.onCreate(state)
+        SettingsChrome.applySystemBars(this)
         chrome = SettingsTokens.forContext(this)
         store = ThemeStore(this)
         val restored =
@@ -153,6 +152,9 @@ open class ThemeManagerPage : Activity() {
             newDraft = state?.getBoolean("newDraft") == true
             baseline = state?.getString("baseline")?.let { runCatching { store.decode(it) }.getOrNull() }
                 ?: store.original(restored.name) ?: restored
+            savedDraft = state?.getString("savedDraft")?.let { runCatching { store.decode(it) }.getOrNull() }
+                ?: if (!newDraft) store.profiles().firstOrNull { it.name == restored.name } else null
+            randomNamePending = state?.getBoolean("randomNamePending") == true
             controlGroup = (state?.getInt("controlGroup") ?: 0).coerceIn(0, groupTitles.lastIndex)
             fontScopeLanguage = state?.getString("fontScopeLanguage")?.takeIf { code -> previewLayouts.languages.any { it.code == code } }
             finger = (state?.getInt("finger") ?: 0).coerceIn(0, 1)
@@ -170,6 +172,8 @@ open class ThemeManagerPage : Activity() {
         draft?.let { outState.putString("draft", store.encode(it)) }
         baseline?.let { outState.putString("baseline", store.encode(it)) }
         outState.putBoolean("newDraft", newDraft)
+        savedDraft?.let { outState.putString("savedDraft", store.encode(it)) }
+        outState.putBoolean("randomNamePending", randomNamePending)
         outState.putInt("controlGroup", controlGroup)
         outState.putString("fontScopeLanguage", fontScopeLanguage)
         outState.putInt("finger", finger)
@@ -195,7 +199,10 @@ open class ThemeManagerPage : Activity() {
         chrome = SettingsTokens.forContext(this)
         draft = null
         baseline = null
+        savedDraft = null
+        editorTitle = null
         newDraft = false
+        randomNamePending = false
         resetRandomizeState()
         keyboard = null
         sample = null
@@ -221,10 +228,11 @@ open class ThemeManagerPage : Activity() {
         gallery.addGroup(body, R.string.theme_built_in_profiles, builtIns,
             custom = false, onProfile = ::options)
         root.addView(action(getString(R.string.action_done)) { finish() })
+        settingsChrome.styleTree(root)
     }
 
     private enum class ProfileAction(val labelRes: Int) {
-        ACTIVATE(R.string.action_activate), EDIT(R.string.action_edit), RENAME(R.string.action_rename),
+        ACTIVATE(R.string.action_apply), EDIT(R.string.action_edit), RENAME(R.string.action_rename),
         DUPLICATE(R.string.action_duplicate), DUPLICATE_EDIT(R.string.theme_duplicate_edit), DELETE(R.string.action_delete)
     }
 
@@ -281,7 +289,7 @@ open class ThemeManagerPage : Activity() {
         }
     }
 
-    private fun nameDialog(title: String, initial: String, apply: (String) -> Unit) {
+    private fun nameDialog(title: String, initial: String, positive: Int = R.string.action_save, apply: (String) -> Unit) {
         val input =
             EditText(this).apply {
                 setSingleLine(true)
@@ -293,7 +301,7 @@ open class ThemeManagerPage : Activity() {
                 .setTitle(title)
                 .setView(input)
                 .setNegativeButton(getString(R.string.action_cancel), null)
-                .setPositiveButton(getString(R.string.action_save), null)
+                .setPositiveButton(getString(positive), null)
                 .create()
         dialog.show()
         styleDialog(dialog)
@@ -313,6 +321,8 @@ open class ThemeManagerPage : Activity() {
         resetRandomizeState()
         draft = theme
         newDraft = isNew
+        savedDraft = if (isNew) null else theme
+        randomNamePending = false
         baseline = if (isNew) theme else store.original(theme.name) ?: theme
         controlGroup = 0
         fontScopeLanguage = null
@@ -336,14 +346,27 @@ open class ThemeManagerPage : Activity() {
             background = settingsChrome.ripple(chrome.background)
             setOnClickListener { discard() }
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        editorBar.addView(settingsChrome.heading(draft!!.name, 20f).apply {
+        editorTitle = settingsChrome.heading(draft!!.name, 20f).apply {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        editorBar.addView(settingsChrome.button(getString(R.string.action_save), selected = true) {
-            chooseSaveAction()
-        }, LinearLayout.LayoutParams(-2, -2))
+        }
+        editorBar.addView(editorTitle!!, LinearLayout.LayoutParams(0, -2, 1f))
+        val editorActions = settingsChrome.row().apply {
+            addView(settingsChrome.button(getString(R.string.action_save)) {
+                saveDraft(activate = false)
+            }.apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-2, -2))
+            addView(settingsChrome.button(getString(R.string.action_apply), selected = true) {
+                saveDraft(activate = true)
+            }.apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }
+        // Large text and narrow screens get their own action row instead of squeezing the title.
+        val separateActions = configuration.fontScale > 1.2f || configuration.screenWidthDp < 360
+        if (!separateActions) editorBar.addView(editorActions)
         root.addView(editorBar)
+        if (separateActions) root.addView(editorActions, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.END
+            bottomMargin = dp(6)
+        })
         root.addView(settingsChrome.text(getString(R.string.theme_custom_appearance_live_preview), 13f, muted = true))
         val tabs = row()
         previewTabs.clear()
@@ -358,7 +381,7 @@ open class ThemeManagerPage : Activity() {
                         setPadding(0, 0, 0, 0)
                         previewTabs.add(this)
                     },
-                LinearLayout.LayoutParams(0, rowHeight, 1f).apply { marginEnd = dp(2) },
+                LinearLayout.LayoutParams(0, rowHeight, 1f).apply { if (i < 3) marginEnd = dp(6) },
             )
         }
         root.addView(tabs)
@@ -410,7 +433,7 @@ open class ThemeManagerPage : Activity() {
                 isSelected = controlGroup == index
                 background = controlSurface(controlGroup == index)
                 setTextColor(if (controlGroup == index) chrome.selectedText else chrome.primaryText)
-            }, LinearLayout.LayoutParams(-2, rowHeight))
+            }, LinearLayout.LayoutParams(-2, rowHeight).apply { if (index < groupTitles.lastIndex) marginEnd = dp(6) })
         }
         root.addView(groupScroll)
         // The quick-randomize entry and restored drafts land directly on their selected tab.
@@ -423,16 +446,7 @@ open class ThemeManagerPage : Activity() {
             root.addView(body, LinearLayout.LayoutParams(-1, -2))
         } else scrollBody()
         renderControls()
-    }
-
-    private fun chooseSaveAction() {
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.action_save))
-            .setItems(arrayOf(getString(R.string.theme_save_profile), getString(R.string.theme_save_activate))) { _, index ->
-                saveDraft(activate = index == 1)
-            }
-            .setNegativeButton(getString(R.string.action_cancel), null)
-            .show().also(::styleDialog)
+        settingsChrome.styleTree(root)
     }
 
     private fun showPreview() {
@@ -463,6 +477,11 @@ open class ThemeManagerPage : Activity() {
     }
 
     private fun renderControls() {
+        renderControlGroup()
+        SettingsChrome(this, chrome).styleTree(body)
+    }
+
+    private fun renderControlGroup() {
         body.removeAllViews()
         when (controlGroup) {
             1 -> { renderFonts(); return }
@@ -514,11 +533,11 @@ open class ThemeManagerPage : Activity() {
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 val roleFill = colorRole.fill(draft!!)
                 addView(View(this@ThemeManagerPage).apply {
-                    background = if (roleFill != null) ThemeSurface(color, roleFill, dp(8).toFloat(),
-                        chrome.mutedText, dp(1).toFloat())
-                    else settingsChrome.surface(color, 8, chrome.mutedText)
+                    background = if (roleFill != null) ThemeSurface(color, roleFill, SettingsTokens.CARD_RADIUS.toFloat() * resources.displayMetrics.density,
+                        chrome.mutedText, 1f)
+                    else settingsChrome.surface(color, stroke = chrome.mutedText)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(dp(44), dp(36)))
+                }, LinearLayout.LayoutParams(dp(56), dp(40)))
                 isFocusable = true
                 contentDescription = "$label, $sublabel"
                 setOnClickListener { openColorRole(colorRole) }
@@ -564,6 +583,8 @@ open class ThemeManagerPage : Activity() {
         val original = source.copy(name = uniqueName("${source.name} random"))
         resetRandomizeState()
         newDraft = true
+        randomNamePending = true
+        savedDraft = null
         baseline = original
         draft = original
         finger = 0
@@ -575,8 +596,20 @@ open class ThemeManagerPage : Activity() {
     }
 
     private fun rollRandomize() {
-        val current = draft ?: return
+        var current = draft ?: return
         if (lockedCategories.size == AppearanceCategory.entries.size) return
+        // First roll always forks—even from an already saved custom profile. Subsequent
+        // rolls/undo stay in this temporary profile and never target the source profile.
+        if (!randomNamePending) {
+            current = current.copy(name = uniqueName("${current.name} random"))
+            draft = current
+            baseline = current
+            savedDraft = null
+            newDraft = true
+            randomNamePending = true
+            rollCount = 0
+            editorTitle?.text = current.name
+        }
         beforeRandomize = current
         draft = AppearanceRandomizer.randomize(current, lockedCategories.toSet())
         rollCount++
@@ -584,11 +617,10 @@ open class ThemeManagerPage : Activity() {
 
     private fun saveAsNew() {
         val current = draft ?: return
-        val proposed = if (newDraft) current.name else uniqueName("${current.name} custom")
+        val proposed = if (newDraft && store.isNameAvailable(current.name)) current.name
+            else uniqueName("${current.name} custom")
         nameDialog(getString(R.string.theme_save_as_new_profile), proposed) { name ->
-            require(store.isNameAvailable(name))
-            store.create(current.copy(name = name), baseline ?: current, activate = false)
-            renderLibrary()
+            persistDraft(name, create = true, activate = false)
         }
     }
 
@@ -612,7 +644,7 @@ open class ThemeManagerPage : Activity() {
             showPreview()
             renderControls()
         }.apply { isEnabled = lockedCategories.size != AppearanceCategory.entries.size }
-        actions.addView(reroll, LinearLayout.LayoutParams(0, -2, 1.5f))
+        actions.addView(reroll, LinearLayout.LayoutParams(0, -2, 1.5f).apply { marginEnd = dp(6) })
         actions.addView(action(getString(R.string.theme_undo)) {
             val prior = beforeRandomize ?: return@action
             draft = prior
@@ -648,22 +680,45 @@ open class ThemeManagerPage : Activity() {
 
     private fun saveDraft(activate: Boolean) {
         val current = draft ?: return
-        if (newDraft) {
-            if (!store.isNameAvailable(current.name)) {
-                Toast.makeText(this, getString(R.string.theme_that_profile_name_is_already_in_use), Toast.LENGTH_SHORT).show()
-                return
+        if (randomNamePending) {
+            val proposed = if (store.isNameAvailable(current.name)) current.name else uniqueName(current.name)
+            nameDialog(getString(R.string.theme_save_as_new_profile), proposed,
+                positive = if (activate) R.string.action_apply else R.string.action_save) { name ->
+                persistDraft(name, create = true, activate = activate)
             }
+            return
         }
-        // Save the draft and its untouched reset baseline in one storage edit, only on confirmation.
         try {
-            if (newDraft) store.create(current, baseline ?: current, activate)
-            else store.save(current, activate)
-            renderLibrary()
+            persistDraft(current.name, create = newDraft, activate = activate)
         } catch (_: IllegalStateException) {
             Toast.makeText(this, getString(R.string.theme_storage_error), Toast.LENGTH_LONG).show()
         } catch (_: IllegalArgumentException) {
             Toast.makeText(this, getString(R.string.theme_that_profile_name_is_already_in_use), Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun persistDraft(name: String, create: Boolean, activate: Boolean) {
+        val current = checkNotNull(draft).copy(name = name)
+        val original = (baseline ?: current).copy(name = name)
+        // The profile and its immutable reset baseline publish together; state changes only
+        // after storage succeeds. Saving never leaves the editor or changes selection.
+        if (create) store.create(current, original, activate)
+        else {
+            check(store.isCustom(name))
+            store.save(current, activate)
+        }
+        draft = current
+        baseline = original
+        savedDraft = current
+        newDraft = false
+        randomNamePending = false
+        // A new roll after Save starts another fork, not an undo chain into a saved profile.
+        beforeRandomize = null
+        rollCount = 0
+        editorTitle?.text = name
+        if (controlGroup == randomizeGroup) renderControls()
+        Toast.makeText(this, getString(if (activate) R.string.theme_profile_applied else R.string.theme_profile_saved),
+            Toast.LENGTH_SHORT).show()
     }
 
     private fun editAppearance(change: (AppearanceProfile) -> AppearanceProfile) {
@@ -685,7 +740,10 @@ open class ThemeManagerPage : Activity() {
     private fun fontControl(title: String, choice: FontChoice, language: Language?, update: (FontChoice) -> Unit) {
         section(title)
         val specimen = if (language?.rtl == true) "سلام · ١٢٣" else if (language == null && FontCatalog.find(choice.id)?.supportsArabic == true) "سلام · Aa · 123" else "Aa · typewriter · 123"
-        body.addView(text(specimen, 24f).apply { typeface = fonts.resolveForText(choice, specimen) })
+        body.addView(text(specimen, 24f).apply {
+            typeface = fonts.resolveForText(choice, specimen)
+            SettingsChrome.preserveTypeface(this)
+        })
         body.addView(action("${fontLabel(choice.id)}  ›") {
             val ids = if (language == null) FontCatalog.ids else listOf(FontChoice.SYSTEM) +
                 FontCatalog.entries.filter { if (language.rtl) it.supportsArabic else it.supportsLatin }.map { it.id }
@@ -698,6 +756,7 @@ open class ThemeManagerPage : Activity() {
                     val specimen = if (language?.rtl == true) "سلام · ١٢٣" else if (language == null && FontCatalog.find(id)?.supportsArabic == true) "سلام · Aa 123" else "Aa 123"
                     item.text = "${fontLabel(id)} · $specimen"
                     item.typeface = fonts.resolveForText(FontChoice(id, 400), specimen)
+                    SettingsChrome.preserveTypeface(item)
                     item.setTextColor(chrome.primaryText)
                     return item
                 }
@@ -848,7 +907,7 @@ open class ThemeManagerPage : Activity() {
                 isSelected = finger == i
                 background = controlSurface(finger == i)
                 setTextColor(if (finger == i) chrome.selectedText else chrome.primaryText)
-            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i == 0) marginEnd = dp(6) })
         }
         body.addView(fingers)
         val trail = currentTrail()
@@ -939,6 +998,10 @@ open class ThemeManagerPage : Activity() {
     }
 
     private fun discard() {
+        if (!newDraft && draft == savedDraft) {
+            renderLibrary()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.theme_discard_unsaved_changes))
             .setNegativeButton(getString(R.string.theme_keep_editing), null)

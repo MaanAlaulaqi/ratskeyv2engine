@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.Dialog
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -17,8 +19,10 @@ import android.widget.TextView
 import com.ratskey.v2.R
 import com.ratskey.v2.data.FillMode
 import com.ratskey.v2.data.ThemeFill
+import com.ratskey.v2.ui.ThemeSurface
 import com.ratskey.v2.ui.fillLabel
 import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
+import com.ratskey.v2.ui.settings.designsystem.SettingsTokens
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -48,6 +52,7 @@ internal class ColorRoleSheet(
     private lateinit var wheel: ColorWheel
     private lateinit var brightness: SeekBar
     private lateinit var swatch: View
+    private var gradientPreview: View? = null
     private var syncing = false
     private var window: Dialog? = null
     private var stopPicker: android.app.AlertDialog? = null
@@ -56,7 +61,7 @@ internal class ColorRoleSheet(
         val dialog = Dialog(activity)
         window = dialog
         val root = chrome.column().apply {
-            background = chrome.surface(chrome.tokens.dialogSurface, 24, chrome.tokens.border)
+            background = chrome.surface(chrome.tokens.dialogSurface, SettingsTokens.DIALOG_RADIUS, chrome.tokens.border)
             setPadding(chrome.dp(12), chrome.dp(10), chrome.dp(12), chrome.dp(12))
             isFocusableInTouchMode = true
         }
@@ -99,6 +104,20 @@ internal class ColorRoleSheet(
         content.addView(fillControls)
         refreshFill()
         refreshColor()
+        exact.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (syncing) return
+                val next = parseRoleHex(s.toString(), color) ?: return
+                if (next == color) return
+                color = next
+                Color.colorToHSV(color, hsv)
+                exact.error = null
+                refreshColor(updateExact = false)
+                onPreview(color, fill)
+            }
+        })
         exact.setOnFocusChangeListener { _, focus -> if (!focus) parseExact(preview = true) }
         exact.setOnEditorActionListener { _, _, _ -> parseExact(preview = true); true }
         val buttons = chrome.row()
@@ -109,26 +128,34 @@ internal class ColorRoleSheet(
             onApply(color, fill)
             dialog.dismiss()
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = chrome.dp(8) })
-        root.addView(buttons)
+        root.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = chrome.gap })
+        chrome.styleTree(root)
         dialog.setContentView(root)
         root.requestFocus()
         dialog.setOnDismissListener {
+            window = null
             stopPicker?.dismiss()
             stopPicker = null
-            window = null
             onDismiss()
         }
         dialog.show()
         dialog.window?.apply {
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0f)
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT,
-                (activity.resources.displayMetrics.heightPixels * .66f).toInt())
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, appearancePickerHeight(activity))
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         }
     }
 
-    fun dismiss() { stopPicker?.dismiss(); stopPicker = null; window?.dismiss(); window = null }
+    fun dismiss() {
+        val dialog = window
+        window = null
+        stopPicker?.dismiss()
+        stopPicker = null
+        dialog?.dismiss()
+    }
 
     private fun parseExact(preview: Boolean): Boolean {
         val next = parseRoleHex(exact.text.toString(), color) ?: run {
@@ -144,11 +171,12 @@ internal class ColorRoleSheet(
         return true
     }
 
-    private fun refreshColor() {
+    private fun refreshColor(updateExact: Boolean = true) {
         syncing = true
         try {
-            swatch.background = chrome.surface(color, 10, chrome.tokens.mutedText)
-            exact.setText(roleColorHex(color))
+            swatch.background = chrome.surface(color, stroke = chrome.tokens.mutedText)
+            refreshGradientPreview()
+            if (updateExact) exact.setText(roleColorHex(color))
             brightness.progress = (hsv[2] * 100).roundToInt()
             wheel.invalidate()
         } finally { syncing = false }
@@ -157,15 +185,23 @@ internal class ColorRoleSheet(
     private fun updateFill(next: ThemeFill, rebuild: Boolean = false) {
         fill = next
         onPreview(color, fill)
-        if (rebuild) refreshFill()
+        if (rebuild) refreshFill() else refreshGradientPreview()
+    }
+
+    private fun refreshGradientPreview() {
+        val current = fill ?: return
+        gradientPreview?.background = ThemeSurface(color, current,
+            SettingsTokens.CARD_RADIUS * activity.resources.displayMetrics.density,
+            chrome.tokens.border, 1f)
     }
 
     private fun refreshFill() {
+        gradientPreview = null
         fillControls.removeAllViews()
         val current = fill ?: return
         fillControls.addView(chrome.heading(activity.getString(R.string.theme_fill_type)))
         val modes = chrome.row()
-        FillMode.entries.forEach { mode ->
+        FillMode.entries.forEachIndexed { index, mode ->
             modes.addView(chrome.button(activity.fillLabel(mode), mode == current.mode) {
                 if (!parseExact(preview = true)) return@button
                 val previous = fill ?: return@button
@@ -179,9 +215,9 @@ internal class ColorRoleSheet(
                 }
                 updateFill(next, rebuild = true)
             }.apply { gravity = Gravity.CENTER; textSize = 14f; setPadding(chrome.dp(3), 0, chrome.dp(3), 0) },
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = chrome.dp(3) })
+                LinearLayout.LayoutParams(0, -2, 1f).apply { if (index < FillMode.entries.lastIndex) marginEnd = chrome.gap })
         }
-        fillControls.addView(modes)
+        fillControls.addView(modes, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = chrome.gap })
         if (current.mode == FillMode.SOLID) return
         if (allowContinuous) fillControls.addView(chrome.button(activity.getString(R.string.theme_gradient_scope,
             activity.getString(if (current.continuous) R.string.theme_across_keyboard else R.string.theme_individual_keys))) {
@@ -195,31 +231,99 @@ internal class ColorRoleSheet(
             seek(fillControls, activity.getString(R.string.theme_radius), 10, 150, current.radius) { updateFill(fill!!.copy(radius = it)) }
         }
         fillControls.addView(chrome.heading(activity.getString(R.string.theme_color_stops)))
+        // Preview and stop controls share one visual group: the full gradient sits beside
+        // the larger editable swatches and repaints as position/angle/radius changes.
+        val stopPanel = chrome.row().apply { gravity = Gravity.TOP }
+        gradientPreview = View(activity).apply {
+            minimumHeight = chrome.dp(112)
+            contentDescription = activity.getString(R.string.theme_gradient_preview)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        stopPanel.addView(gradientPreview, LinearLayout.LayoutParams(chrome.dp(72), -1).apply {
+            marginEnd = chrome.dp(12)
+        })
+        val stops = chrome.column().apply { minimumHeight = chrome.dp(112) }
         current.colors.forEachIndexed { i, c ->
-            val row = chrome.row()
-            row.addView(View(activity).apply { background = chrome.surface(c, 5, chrome.tokens.border) },
-                LinearLayout.LayoutParams(chrome.dp(30), chrome.dp(30)).apply { marginEnd = chrome.dp(5) })
-            row.addView(chrome.button(activity.getString(R.string.theme_stop_position, i+1, current.positions[i])) {
-                stopPicker = pickThemeColor(activity, activity.getString(R.string.theme_gradient_stop, i+1), fill!!.colors[i], true) {
+            fun editStop() {
+                // Live stop previews stay within the role transaction. Dismiss restores
+                // the last confirmed fill; only this picker's Apply changes the role.
+                stopPicker = pickThemeColor(activity, activity.getString(R.string.theme_gradient_stop, i+1),
+                    fill!!.colors[i], true, onPreview = { next ->
+                        val temporary = fill!!.color(i, next)
+                        gradientPreview?.background = ThemeSurface(color, temporary,
+                            SettingsTokens.CARD_RADIUS * activity.resources.displayMetrics.density,
+                            chrome.tokens.border, 1f)
+                        onPreview(color, temporary)
+                    }) {
                     updateFill(fill!!.color(i, it), rebuild = true)
-                }.apply { setOnDismissListener { stopPicker = null } }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+                }.apply { setOnDismissListener {
+                    stopPicker = null
+                    if (this@ColorRoleSheet.window?.isShowing == true) {
+                        refreshGradientPreview()
+                        onPreview(color, fill)
+                    }
+                } }
+            }
+            val row = chrome.row()
+            val swatchButton = chrome.row().apply {
+                minimumHeight = chrome.dp(54)
+                background = chrome.ripple(chrome.tokens.contentSurface)
+                setPadding(chrome.dp(4), chrome.dp(3), chrome.dp(4), chrome.dp(3))
+                contentDescription = "${activity.getString(R.string.theme_stop_position, i+1, current.positions[i])}, ${roleColorHex(c)}"
+                isFocusable = true
+                setOnClickListener { editStop() }
+                addView(View(activity).apply {
+                    background = chrome.surface(c, stroke = chrome.tokens.border)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(chrome.dp(48), chrome.dp(48)).apply { marginEnd = chrome.gap })
+                addView(chrome.column().apply {
+                    addView(chrome.text(activity.getString(R.string.theme_stop_position, i+1, current.positions[i]), 14f).apply {
+                        setPadding(0, 0, 0, 0)
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        // Keep percentage visible while its slider moves, without rebuilding the UI.
+                        tag = i
+                    })
+                    addView(chrome.text(roleColorHex(c), 12f, muted = true).apply {
+                        setPadding(0, chrome.dp(2), 0, 0)
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            row.addView(swatchButton, LinearLayout.LayoutParams(0, -2, 1f))
             if (current.colors.size > 2) row.addView(chrome.button("−") {
                 updateFill(fill!!.removeStop(i), rebuild = true)
-            }.apply { contentDescription = activity.getString(R.string.theme_remove_stop, i+1) },
-                LinearLayout.LayoutParams(chrome.dp(48), -2))
-            fillControls.addView(row)
+            }.apply {
+                contentDescription = activity.getString(R.string.theme_remove_stop, i+1)
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, 0)
+            }, LinearLayout.LayoutParams(chrome.dp(48), -2).apply { marginStart = chrome.gap })
+            stops.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) topMargin = chrome.gap })
             if (i in 1 until current.colors.lastIndex) {
-                seek(fillControls, activity.getString(R.string.theme_position), current.positions[i-1],
-                    current.positions[i+1], current.positions[i]) { updateFill(fill!!.position(i, it)) }
+                lateinit var positionBar: SeekBar
+                positionBar = seek(stops, activity.getString(R.string.theme_position), 0, 100, current.positions[i]) {
+                    updateFill(fill!!.position(i, it))
+                    val actual = fill!!.positions[i]
+                    // Adjacent positions can move after this slider was built. Let the
+                    // model clamp the current value and keep both labels in sync.
+                    if (positionBar.progress != actual) positionBar.progress = actual
+                    val label = activity.getString(R.string.theme_stop_position, i+1, actual)
+                    swatchButton.contentDescription = "$label, ${roleColorHex(c)}"
+                    swatchButton.findViewWithTag<TextView>(i)?.text = label
+                }
             }
         }
-        if (current.colors.size < 12) fillControls.addView(chrome.button(activity.getString(R.string.theme_add_color_stop)) {
+        stopPanel.addView(stops, LinearLayout.LayoutParams(0, -2, 1f))
+        fillControls.addView(stopPanel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = chrome.gap })
+        refreshGradientPreview()
+        val actions = chrome.row()
+        if (current.colors.size < 12) actions.addView(chrome.button(activity.getString(R.string.theme_add_color_stop)) {
             updateFill(fill!!.addStop(), rebuild = true)
-        })
-        fillControls.addView(chrome.button(activity.getString(R.string.theme_reverse_gradient)) {
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = chrome.gap })
+        actions.addView(chrome.button(activity.getString(R.string.theme_reverse_gradient)) {
             updateFill(fill!!.reverse(), rebuild = true)
-        })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        fillControls.addView(actions)
+        chrome.styleTree(fillControls)
     }
 
     private fun seek(parent: LinearLayout, label: String, min: Int, max: Int, value: Int, onChange: (Int) -> Unit): SeekBar {

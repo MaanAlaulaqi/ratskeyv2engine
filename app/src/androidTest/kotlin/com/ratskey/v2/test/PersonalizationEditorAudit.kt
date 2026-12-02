@@ -24,6 +24,7 @@ internal object PersonalizationEditorAudit {
         val saved = "PN04 save $suffix"
         val randomized = "PN05 random $suffix"
         val activated = "PN06 activate $suffix"
+        val randomFork = "RC8 random fork $suffix"
         val manager = instrumentation.startActivitySync(
             Intent(instrumentation.targetContext, ThemeManagerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -67,6 +68,8 @@ internal object PersonalizationEditorAudit {
             ui.setText("#123456")
             ui.click("Linear", scroll = "ScrollView")
             ui.setProgress("Angle", 137f)
+            ui.requireControl("Gradient preview")
+            ui.requireControl("Stop 1 · 0%", prefix = true)
             ui.screenshot("color-role-sheet")
             ui.click("Apply")
             assertUnchanged()
@@ -123,8 +126,11 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("density")
             assertUnchanged()
             ui.click("Save", scroll = "ScrollView")
-            ui.click("Save profile")
-            ui.await("saved profile returns to library") { ui.visibleName("+ Create custom profile") }
+            ui.await("saved profile stays in editor") {
+                ui.visibleName(saved) && store.profiles().any { it.name == saved }
+            }
+            ui.requireControl("Save") { it.isEnabled }
+            ui.requireControl("Apply") { it.isEnabled }
             val stored = store.profiles().single { it.name == saved }
             val appearance = stored.appearance
             check(stored.deck == 0xff123456.toInt())
@@ -146,6 +152,27 @@ internal object PersonalizationEditorAudit {
             check(store.active() == active)
             check(store.profiles().filterNot { it.name == saved } == before)
             report.appendLine("PASS explicit inactive Save persists Arabic and typewriter fonts, key visuals, independent finger styles, text glow and density; original profile is untouched")
+            // Roll from an existing custom profile. Saving the roll must name a new
+            // profile, and the carefully edited source must remain byte-for-byte unchanged.
+            ui.click("Randomize", scroll = "HorizontalScrollView")
+            ui.click("Randomize preview", scroll = "ScrollView")
+            ui.requireControl("Randomized preview · 1")
+            check(store.profiles().single { it.name == saved } == stored)
+            ui.click("Save", scroll = "ScrollView")
+            ui.requireControl("Save as new profile")
+            ui.setText(randomFork)
+            ui.click("Save")
+            ui.await("random fork named and saved without leaving editor") {
+                ui.visibleName(randomFork) && store.profiles().any { it.name == randomFork }
+            }
+            check(store.profiles().single { it.name == saved } == stored)
+            check(store.original(saved) == active.copy(name = saved))
+            check(store.original(randomFork) == stored.copy(name = randomFork))
+            check(store.active() == active)
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.await("clean saved editor returns to library without a discard prompt") { ui.visibleName("+ Create custom profile") }
+            report.appendLine("PASS randomizing an existing profile forks a named draft and saves separately without altering the source or closing the editor")
+            store.delete(randomFork)
             store.delete(saved)
             assertUnchanged()
 
@@ -222,7 +249,11 @@ internal object PersonalizationEditorAudit {
             ui.setText(randomized)
             assertUnchanged()
             ui.click("Save")
-            ui.await("randomized profile saved") { ui.visibleName("+ Create custom profile") }
+            ui.await("randomized profile saved in editor") {
+                ui.visibleName(randomized) && store.profiles().any { it.name == randomized }
+            }
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.await("clean randomized editor returns to library") { ui.visibleName("+ Create custom profile") }
             val randomProfile = store.profiles().single { it.name == randomized }
             check(store.original(randomized) == active.copy(name = randomized))
             check(randomProfile.appearance.keyFont == active.appearance.keyFont)
@@ -246,21 +277,25 @@ internal object PersonalizationEditorAudit {
                 SymbolDensity.COMFORTABLE
             }
             assertUnchanged()
-            ui.click("Save", scroll = "ScrollView")
-            ui.click("Save & activate")
-            ui.await("activated profile in library") { ui.visibleName("+ Create custom profile") }
+            ui.click("Apply", scroll = "ScrollView")
+            ui.await("applied profile stays in editor") { ui.visibleName(activated) && store.active().name == activated }
             val activatedProfile = store.profiles().single { it.name == activated }
             check(activatedProfile == store.active())
             check(activatedProfile.appearance.density == activationDensity)
             check(store.original(activated) == active.copy(name = activated))
             check(store.profiles().filterNot { it.name == activated } == before)
             ui.screenshot("saved-active")
+            // Apply updates the save snapshot. Back from an unchanged persisted editor
+            // returns directly to the gallery, not to a false unsaved-changes prompt.
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.await("applied profile in library") { ui.visibleName("+ Create custom profile") }
             store.select(active.name)
             store.delete(activated)
             assertUnchanged()
-            report.appendLine("PASS explicit Save & activate persists appearance and selects the intended profile")
+            report.appendLine("PASS explicit Apply persists appearance, selects the intended profile and stays in editor")
         } finally {
             store.delete(cancelled)
+            store.delete(randomFork)
             store.delete(saved)
             store.delete(randomized)
             store.delete(activated)
@@ -304,9 +339,9 @@ internal object PersonalizationEditorAudit {
             // The entire editor, including both transactional outcomes, must remain reachable.
             ui.requireControl("Save as new") { it.isEnabled }
             ui.requireControl("Save") { it.isEnabled }
+            ui.requireControl("Apply") { it.isEnabled }
             ui.click("Save", scroll = "ScrollView")
-            ui.requireControl("Save profile") { it.isEnabled }
-            ui.requireControl("Save & activate") { it.isEnabled }
+            ui.requireControl("Save as new profile")
             ui.click("Cancel")
             ui.requireControl("Cancel") { it.isEnabled }
             ui.screenshot("compact-save-footer")
