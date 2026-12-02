@@ -62,10 +62,25 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 keyboard.post { keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0) }
             if (TypingPreferences.isPreference(key) && ::session.isInitialized) {
                 fieldPreferences = TypingPreferences.read(prefs)
+                val next = currentInputEditorInfo?.let { EditorPolicy.from(it, fieldPreferences.rawLiteralMode) }
+                val modeChanged = next != null && editorPolicy.classless && next.classless &&
+                    next.raw != editorPolicy.raw
+                if (modeChanged) {
+                    closePicker(updateHostLanguage = false)
+                    editorPolicy = checkNotNull(next)
+                    ui.beginEditor(!editorPolicy.raw)
+                    hostShift.reset()
+                    symbols = 0
+                    dismissPopup()
+                    if (::keyboard.isInitialized) keyboard.resetTouches()
+                }
                 session.updateTypingPreferences(fieldPreferences)
                 if (::keyboard.isInitialized) {
                     if (!searching && keyboard.isTrackpadActive && !session.trackpadActive) keyboard.resetTouches()
-                    keyboard.invalidate()
+                    if (modeChanged) {
+                        renderLayout()
+                        renderStrip()
+                    } else keyboard.invalidate()
                 }
             }
             if (key == KeyboardDisplayBar.SYSTEM_CONTROLS_KEY && ::displayBar.isInitialized)
@@ -159,7 +174,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     if (::keyboard.isInitialized && language.code == code) renderStrip()
                 }
             }
-        session = TypingSession({ currentInputConnection }, recognitionCache, this,
+        session = TypingSession({ if (currentInputStarted) currentInputConnection else null }, recognitionCache, this,
             AdaptiveWordStore.get(applicationContext))
         recognitionCache.warm(language)
     }
@@ -214,9 +229,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 keyboard.resetTouches()
             } else if (keyboard.isTrackpadActive) keyboard.resetTouches()
         }
-        val nextPolicy = EditorPolicy.from(attribute)
         fieldPreferences = TypingPreferences.read(prefs)
-        session.updateTypingPreferences(fieldPreferences)
+        val nextPolicy = EditorPolicy.from(attribute, fieldPreferences.rawLiteralMode)
+        session.updateTypingPreferences(fieldPreferences, applyModeChange = false)
         val next = selection.current()
         val nextLayout = next.layout
         val resumed =
@@ -225,25 +240,36 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 nextLayout == layoutOverride &&
                 session.resume(attribute, language)
         editorPolicy = nextPolicy
-        if (!resumed) {
-            closePicker(updateHostLanguage = false)
-            ui.beginEditor(!nextPolicy.password && !nextPolicy.raw)
-            symbols = 0
-            shift.reset()
-            dismissPopup()
-            if (::keyboard.isInitialized) keyboard.resetTouches()
-            layoutOverride = nextLayout
-            language = next.language
-            recognitionCache.warm(language)
-            session.begin(attribute, language)
-            hostSessionLanguageCode = language.code
-        }
+        if (!resumed) beginHostEditor(attribute, next.language, nextLayout)
         renderLayout()
         renderStrip()
     }
 
+    private fun beginHostEditor(info: EditorInfo, selectedLanguage: Language, selectedLayout: String) {
+        closePicker(updateHostLanguage = false)
+        ui.beginEditor(!editorPolicy.password && !editorPolicy.raw)
+        symbols = 0
+        shift.reset()
+        dismissPopup()
+        if (::keyboard.isInitialized) keyboard.resetTouches()
+        layoutOverride = selectedLayout
+        language = selectedLanguage
+        recognitionCache.warm(language)
+        session.begin(info, language)
+        hostSessionLanguageCode = language.code
+    }
+
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // Some hosts reopen the view without a matching start-input callback. Only
+        // establish a fresh session when Android reports a started, connected editor.
+        if (currentInputStarted && currentInputConnection != null && !session.matchesEditor(info)) {
+            fieldPreferences = TypingPreferences.read(prefs)
+            session.updateTypingPreferences(fieldPreferences, applyModeChange = false)
+            editorPolicy = EditorPolicy.from(info, fieldPreferences.rawLiteralMode)
+            val selected = selection.current()
+            beginHostEditor(info, selected.language, selected.layout)
+        }
         applySelection()
         // A temporary IME hide may close search without a new onStartInput callback.
         // Sync the verified current host session only once the input view is resumed.
@@ -625,6 +651,13 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 (resources.displayMetrics.widthPixels - popupWidth).coerceAtLeast(0),
             )
         window.showAtLocation(keyboard, Gravity.BOTTOM or Gravity.LEFT, x, keyboard.height)
+    }
+
+    override fun editorActionPerformed(action: Int) {
+        // Explicit successful Search submits are a natural keyboard-dismiss boundary.
+        // Leave every other editor/navigation action and future input-view show to Android.
+        if (!searching && action == EditorInfo.IME_ACTION_SEARCH && isInputViewShown)
+            requestHideSelf(0)
     }
 
     override fun autoCapitalize(enabled: Boolean) {

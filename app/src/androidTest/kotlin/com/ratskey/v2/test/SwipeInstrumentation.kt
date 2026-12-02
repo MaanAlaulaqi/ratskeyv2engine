@@ -79,7 +79,9 @@ class SwipeInstrumentation : Instrumentation() {
                 return
             }
             runOnMainSync { RawEditorAudit.run(targetContext) }
-            report.appendLine("PASS raw/classless editor direct literal commits and control keys without composing, reads, prediction or duplicate fallback")
+            report.appendLine("PASS opt-in strict literal commits/control keys without composing, reads or duplicate fallback; detached sessions emit no input")
+            runOnMainSync { TerminalCompatibilityAudit.run(targetContext) }
+            report.appendLine("PASS default classless terminal swipe, alternatives, spacing and contextual Backspace; no learning; strict mode transitions")
             if (rawEditorAuditOnly) {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
@@ -1765,8 +1767,9 @@ class SwipeInstrumentation : Instrumentation() {
     private fun runFormattingAudit(activity: SetupActivity, normal: EditText) {
         val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
         val keys = com.ratskey.v2.ime.FormattingContext.entries.flatMap { context ->
-            com.ratskey.v2.ime.FormattingOption.entries.map { option -> option.key(context) }
-        }
+            com.ratskey.v2.ime.FormattingOption.entries.map { option -> option.key(context) } +
+                com.ratskey.v2.ime.FieldGesture.entries.filter { it.available(context) }.map { it.key(context) }
+        } + com.ratskey.v2.ime.TypingPreferences.RAW_LITERAL_KEY
         val original = keys.associateWith { key -> if (prefs.contains(key)) prefs.getBoolean(key, false) else null }
         val originalType = normal.inputType
         val input = android.text.InputType.TYPE_CLASS_TEXT
@@ -1822,6 +1825,14 @@ class SwipeInstrumentation : Instrumentation() {
                     ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
         }
+        fun accordion(title: String) {
+            await("accordion $title") {
+                nodes().firstOrNull { it.isClickable && it.contentDescription?.toString() == title }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            // Let the expanded/collapsed descendants settle before the next accessibility action.
+            SystemClock.sleep(150)
+        }
         fun openWebSettings() {
             runOnMainSync {
                 activity.getSystemService(InputMethodManager::class.java)
@@ -1835,10 +1846,10 @@ class SwipeInstrumentation : Instrumentation() {
                 }
                 check(find(activity.window.decorView)?.performClick() == true)
             }
-            await("web field configuration item") {
-                nodes().firstOrNull { it.text?.toString() == "Web address fields" }
-                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            await("dedicated field settings page") {
+                nodes().any { it.text?.toString() == "Back to keyboard settings" }
             }
+            accordion("Web address fields")
             await("web settings shown") {
                 nodes().any { it.text?.toString() == "Space after swiped words" }
             }
@@ -1868,7 +1879,33 @@ class SwipeInstrumentation : Instrumentation() {
             openWebSettings()
             toggle("Space after swiped words", true)
             screenshot("web-formatting")
-            click("Apply")
+            check(prefs.getBoolean("web_swipe_space", false)) // immediate, before leaving page
+            accordion("Web address fields")
+            await("web settings collapsed") {
+                nodes().none { it.isCheckable && it.text?.toString() == "Space after swiped words" }
+            }
+            accordion("Password fields")
+            await("password has independent punctuation switch but no formatting switches") {
+                nodes().any { it.isCheckable && it.text?.toString() == "Period punctuation gesture" } &&
+                    nodes().none { it.isCheckable && it.text?.toString() == "Correct typed words" }
+            }
+            toggle("Period punctuation gesture", false)
+            check(!prefs.getBoolean("password_punctuation_gesture", true))
+            toggle("Period punctuation gesture", true)
+            accordion("Password fields")
+            accordion("Terminal / unclassified fields")
+            toggle("Strict literal input", true)
+            check(prefs.getBoolean(com.ratskey.v2.ime.TypingPreferences.RAW_LITERAL_KEY, false))
+            await("strict mode disables terminal formatting") {
+                nodes().any { it.isCheckable && it.text?.toString() == "Correct typed words" && !it.isEnabled }
+            }
+            screenshot("terminal-field-config")
+            toggle("Strict literal input", false)
+            await("compatible terminal formatting restored") {
+                nodes().any { it.isCheckable && it.text?.toString() == "Correct typed words" && it.isEnabled }
+            }
+            report.appendLine("PASS dedicated accordion settings page; immediate web/password/terminal controls and strict mode gating")
+            click("Back to keyboard settings")
             check(prefs.getBoolean("web_swipe_space", false))
             check(!prefs.getBoolean("email_swipe_space", false))
             setField(uri)
@@ -2387,6 +2424,71 @@ class SwipeInstrumentation : Instrumentation() {
             waitForKeyboard()
             check(findCandidate("Copy") == null)
             report.appendLine("PASS local WebView password user tap opens IME and hide/re-tap restores it")
+
+            hide()
+            loaded.set(false)
+            runOnMainSync {
+                val web = checkNotNull(webView)
+                web.settings.javaScriptEnabled = true
+                web.loadDataWithBaseURL(null, "<!doctype html><html><head>" +
+                    "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
+                    "<script>function submitLocal(){let q=document.getElementById('query');" +
+                    "document.getElementById('result').textContent='Result: '+q.value;q.blur();q.value='';}</script>" +
+                    "</head><body><form onsubmit=\"event.preventDefault();submitLocal();\">" +
+                    "<label for='query'>Local search</label><input id='query' type='search' enterkeyhint='search' " +
+                    "onkeydown=\"if(event.key==='Enter'){event.preventDefault();submitLocal();}\" " +
+                    "style='display:block;font-size:22px;width:80%;height:50px'>" +
+                    "<button type='submit'>Submit</button></form><p id='result'></p></body></html>",
+                    "text/html", "utf-8", null)
+            }
+            await("local search WebView loaded") { loaded.get() }
+            fun searchNode(node: AccessibilityNodeInfo, insideWeb: Boolean = false): AccessibilityNodeInfo? {
+                val web = insideWeb || node.className?.toString() == "android.webkit.WebView"
+                if (web && !node.isPassword && node.className?.toString() == "android.widget.EditText") return node
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { searchNode(it, web)?.let { found -> return found } }
+                }
+                return null
+            }
+            fun webSearch(): AccessibilityNodeInfo? = uiAutomation.windows.asSequence()
+                .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                .mapNotNull { it.root?.let { node -> searchNode(node) } }.firstOrNull()
+            fun localValue(id: String): String {
+                val value = java.util.concurrent.atomic.AtomicReference<String>()
+                runOnMainSync {
+                    checkNotNull(webView).evaluateJavascript(
+                        "document.getElementById('$id')." + if (id == "query") "value" else "textContent"
+                    ) { result -> value.set(result) }
+                }
+                await("local fixture read $id") { value.get() != null }
+                return value.get().removeSurrounding("\"")
+            }
+            fun submitQuery(query: String) {
+                await("local search input available") { webSearch() != null }
+                val r = Rect()
+                checkNotNull(webSearch()).getBoundsInScreen(r)
+                tap(r.exactCenterX(), r.exactCenterY())
+                val kb = waitForKeyboard()
+                val searchLayout = layouts.build(layouts.language("en").layout, kb.width(), kb.height() / 4)
+                fun press(code: Int) {
+                    val g = searchLayout.keys.first { it.spec.code == code }.geometry
+                    tap(kb.left + g.x + g.width / 2f, kb.top + g.y + g.height / 2f)
+                }
+                query.forEach { press(it.code) }
+                try {
+                    await("local input receives $query") { localValue("query").equals(query, ignoreCase = true) }
+                    press(10)
+                    await("local search result for $query") { localValue("result").equals("Result: $query", ignoreCase = true) }
+                    await("IME hidden after local search") { !imeVisible() }
+                } catch (error: Throwable) {
+                    report.appendLine("Local fixture input='${localValue("query")}', result='${localValue("result")}'")
+                    screenshot("local-search-failure")
+                    throw error
+                }
+            }
+            submitQuery("cat")
+            submitQuery("dog")
+            report.appendLine("PASS repeated local WebView search actions hide and reacquire input twice in the same app")
         } finally {
             runOnMainSync {
                 webView?.let {

@@ -84,15 +84,23 @@ class EditorPolicyTest {
         }
     }
     @Test
-    fun rawAndClasslessEditorsNeverComposeOrReadText() {
+    fun classlessEditorsUseCompatibleTypingUnlessLiteralModeIsChosen() {
         for (type in listOf(InputType.TYPE_NULL, 0x0000000f, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)) {
             val policy = EditorPolicy.from(type, 0)
             assertFalse(policy.password)
-            assertTrue(policy.raw)
-            assertTrue(policy.literal)
+            assertTrue(policy.classless)
+            assertFalse(policy.raw)
+            assertFalse(policy.literal)
             assertFalse(policy.learning)
-            assertFalse(policy.suggestions)
-            assertFalse(policy.editingGestures)
+            assertEquals(type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0, policy.suggestions)
+            assertTrue(policy.editingGestures)
+            val strict = EditorPolicy.from(type, 0, rawLiteralMode = true)
+            assertTrue(strict.classless)
+            assertTrue(strict.raw)
+            assertTrue(strict.literal)
+            assertFalse(strict.learning)
+            assertFalse(strict.suggestions)
+            assertFalse(strict.editingGestures)
         }
     }
 

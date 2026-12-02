@@ -11,6 +11,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".ui.ThemeManagerActivity" android:exported="false" />
+        <activity android:name=".ui.FieldConfigurationActivity" android:exported="false" />
         <service android:name=".ime.RatsKeyIme" android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/input_method" />

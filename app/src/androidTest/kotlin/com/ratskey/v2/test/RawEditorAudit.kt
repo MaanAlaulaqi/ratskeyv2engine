@@ -15,6 +15,7 @@ import com.ratskey.v2.data.DictionaryRepository
 import com.ratskey.v2.ime.DictionaryWordOffer
 import com.ratskey.v2.ime.RecognitionCache
 import com.ratskey.v2.ime.TypingSession
+import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.ui.KeyTap
 import com.ratskey.v2.ui.TouchBatch
@@ -71,7 +72,8 @@ internal object RawEditorAudit {
                     override fun record(language: String, word: String, explicit: Boolean) =
                         error("Raw editor cannot learn")
                 }
-                val session = TypingSession({ connection }, cache, object : TypingSession.Observer {
+                var attached = true
+                val session = TypingSession({ connection.takeIf { attached } }, cache, object : TypingSession.Observer {
                     override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
                         check(words.isEmpty() && typedWord == null) { "Raw editor exposes a candidate" }
                     }
@@ -89,6 +91,7 @@ internal object RawEditorAudit {
                     }
                     session.batch(TouchBatch(listOf(KeyTap(key, false, null)), emptyList(), false))
                 }
+                session.updateTypingPreferences(TypingPreferences(rawLiteralMode = true))
                 session.begin(info, language)
                 for (char in "a  b") press(char.code)
                 session.explicitText("é界")
@@ -120,7 +123,28 @@ internal object RawEditorAudit {
                 press('x'.code)
                 check(writes.last() == "x" && writes.count { it == "x" } == 1 && keyEvents.size == 8)
                 session.updateSelection(0, 0, 1, 1, -1, -1)
+                val snapshot = Triple(writes.toList(), keyEvents.toList(), editorActions.toList())
+                fun tryDetachedActions() {
+                    press('x'.code)
+                    press(32)
+                    press(-5)
+                    press(10)
+                    session.explicitText("detached")
+                    session.insertAlternate("!")
+                    session.punctuation('.')
+                    session.deleteWord(false)
+                    check(!session.beginTrackpad())
+                    check(!session.paste())
+                    check(!session.copy())
+                }
+                attached = false
+                tryDetachedActions()
+                attached = true
                 session.end()
+                tryDetachedActions()
+                check(snapshot == Triple(writes.toList(), keyEvents.toList(), editorActions.toList())) {
+                    "Disconnected or ended session emitted input"
+                }
             }
         } finally {
             cache.close()

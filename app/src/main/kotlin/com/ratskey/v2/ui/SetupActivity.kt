@@ -12,9 +12,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.ratskey.v2.data.ThemeStore
 import com.ratskey.v2.data.AdaptiveWordStore
-import com.ratskey.v2.ime.FieldGesture
-import com.ratskey.v2.ime.FormattingContext
-import com.ratskey.v2.ime.FormattingOption
 import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.LayoutRepository
@@ -124,7 +121,9 @@ class SetupActivity : Activity() {
         lateinit var resetRanking: Button
         resetRanking = button("Reset learned rankings") { confirmRankingReset(resetRanking) }
         typing.addView(resetRanking)
-        typing.addView(button("Per text field type configuration  ›") { showFieldConfiguration() })
+        typing.addView(button("Per text field type configuration  ›") {
+            startActivity(Intent(this, FieldConfigurationActivity::class.java))
+        })
         val feedback = section("Feedback")
         feedback.addView(preferenceSwitch("key_sound", "Sound on keypress", false))
         feedback.addView(preferenceSwitch("key_vibration", "Vibrate on keypress and gestures", false))
@@ -315,76 +314,6 @@ class SetupActivity : Activity() {
                 prefs.edit().putLong(key, prefs.getLong(key, 0L) + 1L).apply()
             }
             .show()
-    }
-
-    private fun showFieldConfiguration() {
-        val contexts = FormattingContext.entries
-        AlertDialog.Builder(this)
-            .setTitle("Per text field type configuration")
-            .setItems(contexts.map { it.title }.toTypedArray()) { _, item ->
-                showFieldOptions(contexts[item])
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun showFieldOptions(context: FormattingContext) {
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
-        }
-        fun note(value: String) {
-            body.addView(TextView(this).apply {
-                text = value
-                textSize = 14f
-                setPadding(0, dp(8), 0, dp(8))
-            })
-        }
-        note(when (context) {
-            FormattingContext.NORMAL -> "Choose automatic formatting and gestures for ordinary text."
-            FormattingContext.WEB -> "Choose formatting for browser searches and addresses. Website endings always attach without adding an automatic gap."
-            FormattingContext.EMAIL -> "Choose formatting for email address fields only."
-            FormattingContext.PASSWORD -> "Password input is always literal. Suggestions, word learning, word deletion and text trackpad access remain disabled."
-            FormattingContext.RAW -> "Terminal and other editors without a text input class use literal character commits and direct control keys. No word prediction, learning, surrounding text or text trackpad access."
-            FormattingContext.NUMBER, FormattingContext.PHONE -> "These fields always use literal input; choose which editing shortcuts to enable."
-        })
-        val switches = mutableListOf<Triple<String, Boolean, Switch>>()
-        fun addToggle(key: String, label: String, default: Boolean) {
-            val toggle = Switch(this).apply {
-                text = label
-                isChecked = prefs.getBoolean(key, default)
-                minHeight = dp(52)
-            }
-            body.addView(toggle)
-            switches.add(Triple(key, default, toggle))
-        }
-        if (context.allowsFormatting) {
-            note("Automatic formatting")
-            FormattingOption.entries.forEach { option ->
-                addToggle(option.key(context), option.label, option.default(context))
-            }
-        }
-        note("Gestures")
-        FieldGesture.entries.filter { it.available(context) }.forEach { gesture ->
-            addToggle(gesture.key(context), gesture.label, gesture.default(context))
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(context.title)
-            .setView(ScrollView(this).apply { addView(body) })
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Reset defaults", null)
-            .setPositiveButton("Apply") { _, _ ->
-                val editor = prefs.edit()
-                switches.forEach { (key, _, toggle) -> editor.putBoolean(key, toggle.isChecked) }
-                editor.apply()
-            }
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                switches.forEach { (_, default, toggle) -> toggle.isChecked = default }
-            }
-        }
-        dialog.show()
     }
 
     private fun heightPreferenceKey() = KeyboardHeightPolicy.preferenceKey(

@@ -35,6 +35,8 @@ class TypingSession(
         fun autoCapitalize(enabled: Boolean)
 
         fun dictionarySaveResult(result: DictionarySaveResult) {}
+
+        fun editorActionPerformed(action: Int) {}
     }
 
     private val selection = SelectionState()
@@ -71,6 +73,15 @@ class TypingSession(
     )
 
     private var identity: EditorIdentity? = null
+    private var editorConnection: InputConnection? = null
+    private fun activeConnection(): InputConnection? =
+        connection()?.takeIf { identity != null && it === editorConnection }
+    private fun hasEditor() = activeConnection() != null
+
+    /** Input-view callbacks can return without a fresh onStartInput. Never reuse ended state. */
+    fun matchesEditor(info: EditorInfo): Boolean =
+        hasEditor() && editorOptions == info.imeOptions &&
+            identity == EditorIdentity(info.packageName, info.fieldId, info.inputType)
     private val traces = mutableListOf<GestureTrace>()
     private var swipeComplete = false
     private enum class PendingSpace { SWIPE, PUNCTUATION }
@@ -126,12 +137,25 @@ class TypingSession(
         }
     }
 
-    fun updateTypingPreferences(value: TypingPreferences) {
+    fun updateTypingPreferences(value: TypingPreferences, applyModeChange: Boolean = true) {
         val reset = typingPreferences.adaptiveResetRevision != value.adaptiveResetRevision
         val rankingChanged = reset || typingPreferences.adaptiveWordRanking != value.adaptiveWordRanking
         if (reset) {
             adaptive.cancel()
             clearLedger()
+        }
+        // A live terminal-mode switch may finish the present composition once. At the
+        // start of a new editor, however, the current connection may already be somebody
+        // else's input connection. Never finalize the previous editor through that one.
+        val nextPolicy = identity?.takeIf { applyModeChange && policy.classless }?.let {
+            EditorPolicy.from(it.inputType, editorOptions, value.rawLiteralMode)
+        }
+        if (nextPolicy != null && nextPolicy.raw != policy.raw) {
+            trackpad.end()
+            if (hasEditor()) finishWord() else clearLocal()
+            clearLedger()
+            policy = nextPolicy
+            observer.autoCapitalize(false)
         }
         typingPreferences = value
         if (trackpad.active && !value.gestureAllowed(FieldGesture.TRACKPAD, policy)) trackpad.end()
@@ -153,13 +177,16 @@ class TypingSession(
     }
 
     fun begin(info: EditorInfo, language: Language) {
+        identity = null
+        editorConnection = null
         trackpad.end()
         clearLedger()
         clearLocal()
         selection.reset(info.initialSelStart, info.initialSelEnd)
-        policy = EditorPolicy.from(info)
+        policy = EditorPolicy.from(info, typingPreferences.rawLiteralMode)
         refreshFormatting()
         identity = EditorIdentity(info.packageName, info.fieldId, info.inputType)
+        editorConnection = connection()
         this.language = language
         editorOptions = info.imeOptions
         observer.autoCapitalize(
@@ -173,7 +200,20 @@ class TypingSession(
         clearLedger()
         // Restarted or reconfigured editors must not finalize older preference events.
         adaptive.cancel()
-        val next = EditorPolicy.from(info)
+        val next = EditorPolicy.from(info, typingPreferences.rawLiteralMode)
+        val sameEditor = this.language?.code == language.code &&
+            identity == EditorIdentity(info.packageName, info.fieldId, info.inputType) &&
+            selection.canResume(info.initialSelStart, info.initialSelEnd)
+        if (sameEditor && policy.classless && next.classless && policy.raw != next.raw) {
+            val editor = activeConnection()
+            if (!policy.literal && composing.isNotEmpty() && editor != null &&
+                info.initialSelEnd >= 0 && info.initialSelStart == info.initialSelEnd &&
+                editor.getTextBeforeCursor(composing.length, 0)?.toString() == composing)
+                editor.finishComposingText()
+            // Do not flush uncertain text through a new connection. Caller starts a
+            // fresh local session and UI policy without replaying any previous input.
+            return false
+        }
         if (
             policy.literal ||
                 next.literal ||
@@ -185,12 +225,17 @@ class TypingSession(
         if (policy.learning != next.learning) {
             // Never carry a private composing word or its traces into a newly learning editor,
             // or retain a public save target when the same editor becomes private.
-            if (composing.isNotEmpty()) connection()?.finishComposingText()
+            val editor = activeConnection()
+            if (composing.isNotEmpty() && editor != null &&
+                info.initialSelEnd >= 0 && info.initialSelStart == info.initialSelEnd &&
+                editor.getTextBeforeCursor(composing.length, 0)?.toString() == composing)
+                editor.finishComposingText()
             clearLocal()
             selection.finishComposition()
             policy = next
             refreshFormatting()
             editorOptions = info.imeOptions
+            editorConnection = connection()
             return true
         }
         if (composing.isNotEmpty()) {
@@ -210,6 +255,7 @@ class TypingSession(
             refreshDictionaryOffer(force = true)
         }
         editorOptions = info.imeOptions
+        editorConnection = connection()
         return true
     }
 
@@ -235,10 +281,11 @@ class TypingSession(
     }
 
     fun end() {
+        identity = null
+        editorConnection = null
         trackpad.end()
         clearLedger()
         clearLocal()
-        identity = null
     }
 
     fun setGeometry(value: KeyboardGeometry?) {
@@ -340,6 +387,7 @@ class TypingSession(
     }
 
     fun batch(batch: TouchBatch) {
+        if (!hasEditor()) return
         run {
             reconcileComposition()
             if (!policy.literal && batch.gesture && batch.traces.isNotEmpty()) {
@@ -392,6 +440,7 @@ class TypingSession(
     }
 
     fun explicitText(value: String) {
+        if (!hasEditor()) return
         run {
             reconcileComposition()
             if (policy.literal) commitText(value)
@@ -431,7 +480,7 @@ class TypingSession(
      * recent symbol. An ended session or protected editor always rejects it.
      */
     fun insertSymbol(value: String): Boolean {
-        if (value.isEmpty() || policy.password || policy.raw) return false
+        if (!hasEditor() || value.isEmpty() || policy.password || policy.raw) return false
         val editorIdentity = identity ?: return false
         val editor = connection() ?: return false
         reconcileComposition()
@@ -445,6 +494,7 @@ class TypingSession(
     }
 
     fun insertAlternate(value: String) {
+        if (!hasEditor()) return
         reconcileComposition()
         if (policy.literal) {
             commitText(value)
@@ -567,7 +617,7 @@ class TypingSession(
 
     private fun finishWord(keepSpace: Boolean = false, acceptSwipe: Boolean = false): Boolean {
         recallOnCursorAck = false
-        val editor = connection()
+        val editor = activeConnection()
         val word = composing
         val lang = language?.code.orEmpty()
         val editorIdentity = identity
@@ -637,6 +687,7 @@ class TypingSession(
     }
 
     fun choose(candidate: WordCandidate, revision: Long = candidateRevision) {
+        if (!hasEditor()) return
         run {
             if (revision != candidateRevision) return@run
             recalled?.let {
@@ -678,6 +729,7 @@ class TypingSession(
     }
 
     fun saveTypedWord(offer: DictionaryWordOffer) {
+        if (!hasEditor()) return
         val target = saveTarget ?: return
         val lang = language ?: return
         if (target.offer != offer || target.languageCode != lang.code || !dictionarySaveEligible)
@@ -897,6 +949,7 @@ class TypingSession(
 
     /** URL suffixes are literal, even after a composing swipe word. */
     fun appendDomainSuffix(value: String) {
+        if (!hasEditor()) return
         run {
             if (!policy.webAddress || !typingPreferences.gestureAllowed(FieldGesture.DOMAIN_PICKER, policy) ||
                 value !in DomainSuffixes.values) return@run
@@ -907,14 +960,30 @@ class TypingSession(
     }
 
     fun punctuation(value: Char) {
+        if (!hasEditor()) return
         if (!typingPreferences.gestureAllowed(FieldGesture.PUNCTUATION, policy)) return
         reconcileComposition()
         insert(value.toString(), null)
     }
 
     fun deleteWord(bothSides: Boolean) {
+        if (!hasEditor()) return
         if (!typingPreferences.gestureAllowed(FieldGesture.WORD_DELETE, policy)) return
-        val editor = connection() ?: return
+        val editor = activeConnection() ?: return
+        // A terminal can drain its editable buffer as soon as composition finishes.
+        // Delete the exact composition while it still exists, rather than committing
+        // it and guessing at terminal history that the client may not expose.
+        if (policy.classless && composing.isNotEmpty() && compositionAccepted) {
+            reconcileComposition(replaceCompleted = true)
+            if (composing.isNotEmpty() && compositionAccepted &&
+                editor.setComposingText("", 1)) {
+                selection.replaceText(0, true)
+                editor.finishComposingText()
+                selection.finishComposition()
+                clearLocal()
+            }
+            return
+        }
         finishWord()
         if (!editor.getSelectedText(0).isNullOrEmpty()) {
             commitText("")
@@ -937,6 +1006,7 @@ class TypingSession(
     fun deleteKey() = run { delete() }
 
     private fun delete() {
+        if (!hasEditor()) return
         adaptive.cancel()
         recallOnCursorAck = false
         evaluationCandidates = emptyList()
@@ -965,16 +1035,21 @@ class TypingSession(
     }
 
     fun beginTrackpad(): Boolean {
+        if (!hasEditor()) return false
         if (!typingPreferences.gestureAllowed(FieldGesture.TRACKPAD, policy)) return false
         finishWord()
         return trackpad.begin()
     }
 
-    fun moveTrackpad(dx: Float, dy: Float, density: Float) = trackpad.move(dx, dy, density)
+    fun moveTrackpad(dx: Float, dy: Float, density: Float) =
+        hasEditor() && trackpad.move(dx, dy, density)
 
-    fun selectTrackpad(active: Boolean) = trackpad.selectMode(active)
+    fun selectTrackpad(active: Boolean) {
+        if (hasEditor()) trackpad.selectMode(active)
+    }
 
-    fun edgeTrackpad(horizontal: Int, vertical: Int) = trackpad.edge(horizontal, vertical)
+    fun edgeTrackpad(horizontal: Int, vertical: Int) =
+        hasEditor() && trackpad.edge(horizontal, vertical)
 
     val trackpadActive: Boolean
         get() = trackpad.active
@@ -985,7 +1060,9 @@ class TypingSession(
         if (wasActive) restoreEvaluation(selection.cursorEnd)
     }
 
-    fun cursorAnchor(info: android.view.inputmethod.CursorAnchorInfo) = trackpad.anchor(info)
+    fun cursorAnchor(info: android.view.inputmethod.CursorAnchorInfo) {
+        if (hasEditor()) trackpad.anchor(info)
+    }
 
     private fun cursor(direction: Int) {
         finishWord()
@@ -1005,7 +1082,13 @@ class TypingSession(
                 action != EditorInfo.IME_ACTION_UNSPECIFIED &&
                 editorOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0
         ) {
-            if (connection()?.performEditorAction(action) == true) { clearLedger(); return }
+            val editor = activeConnection() ?: return
+            val original = identity
+            if (editor.performEditorAction(action)) {
+                clearLedger()
+                if (identity == original && connection() === editor) observer.editorActionPerformed(action)
+                return
+            }
         }
         sendKey(KeyEvent.KEYCODE_ENTER)
     }
@@ -1022,7 +1105,7 @@ class TypingSession(
     }
 
     private fun composeText(value: String): Boolean {
-        val editor = connection()
+        val editor = activeConnection() ?: return false
         val range = verifiedEditRange(editor)
         val accepted = editor?.setComposingText(value, 1) == true
         if (accepted) {
@@ -1034,7 +1117,7 @@ class TypingSession(
     }
 
     private fun commitText(value: String): Boolean {
-        val editor = connection()
+        val editor = activeConnection() ?: return false
         val range = verifiedEditRange(editor)
         val accepted = editor?.commitText(value, 1) == true
         if (accepted) {
@@ -1057,10 +1140,11 @@ class TypingSession(
     }
 
     private fun sendKey(code: Int) {
+        val editor = activeConnection() ?: return
         if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_RIGHT) clearLedger()
         selection.acceptUnknownUpdate()
-        connection()?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        connection()?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        editor.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        editor.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 
     fun updateSelection(
@@ -1071,6 +1155,7 @@ class TypingSession(
         candidatesStart: Int,
         candidatesEnd: Int,
     ) {
+        if (!hasEditor()) return
         val external = selection.update(oldStart, oldEnd, start, end)
         if (start < 0 || start != end) recallOnCursorAck = false
         if (recallOnCursorAck && !trackpad.active && start >= 0 && start == end &&
@@ -1101,16 +1186,17 @@ class TypingSession(
         if (start >= 0 && start == end) restoreEvaluation(end)
     }
 
-    fun paste() = run {
+    fun paste(): Boolean {
+        if (!hasEditor()) return false
         finishWord()
         clearLedger()
         selection.acceptUnknownUpdate()
-        connection()?.performContextMenuAction(android.R.id.paste)
+        return activeConnection()?.performContextMenuAction(android.R.id.paste) == true
     }
 
     fun copy(): Boolean {
         if (policy.password || policy.raw) return false
-        val editor = connection() ?: return false
+        val editor = activeConnection() ?: return false
         if (editor.getSelectedText(0).isNullOrEmpty()) return false
         return editor.performContextMenuAction(android.R.id.copy)
     }
