@@ -11,8 +11,10 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.data.AdaptiveWordStore
 import com.ratskey.v2.ime.FormattingContext
 import com.ratskey.v2.ime.FormattingOption
+import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
@@ -109,6 +111,20 @@ class SetupActivity : Activity() {
                 option.default(FormattingContext.NORMAL),
             ))
         }
+        typing.addView(preferenceSwitch(
+            TypingPreferences.ADAPTIVE_RANKING_KEY,
+            "Adaptive word ranking",
+            true,
+        ))
+        typing.addView(TextView(this).apply {
+            text = "Learn from accepted swipe words and deliberate corrections. Preferences stay on this device, separately for each language. Private, password, address and keyboard search fields are excluded."
+            textSize = 13f
+            setTextColor(chrome.mutedText)
+            setPadding(dp(8), dp(4), dp(8), dp(6))
+        })
+        lateinit var resetRanking: Button
+        resetRanking = button("Reset learned rankings") { confirmRankingReset(resetRanking) }
+        typing.addView(resetRanking)
         typing.addView(button("Web address fields  ›") { showAddressFormatting(FormattingContext.WEB) })
         typing.addView(button("Email address fields  ›") { showAddressFormatting(FormattingContext.EMAIL) })
         val feedback = section("Feedback")
@@ -272,6 +288,36 @@ class SetupActivity : Activity() {
             setPadding(dp(8), 0, dp(8), 0)
             setOnCheckedChangeListener { _, value -> prefs.edit().putBoolean(key, value).apply() }
         }
+
+    private fun confirmRankingReset(control: Button) {
+        AlertDialog.Builder(this)
+            .setTitle("Reset learned rankings?")
+            .setMessage(
+                "Clear learned swipe preferences for every language. Explicitly saved dictionary words, themes and typing settings will not be removed. New preferences can be learned if adaptive word ranking stays enabled."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reset") { _, _ ->
+                control.isEnabled = false
+                control.text = "Resetting learned rankings…"
+                AdaptiveWordStore.get(applicationContext).reset { persisted ->
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        control.isEnabled = true
+                        control.text = if (persisted) "Reset learned rankings" else "Reset failed · Retry"
+                        Toast.makeText(
+                            this,
+                            if (persisted) "Learned rankings reset."
+                            else "Could not save the reset. Previous rankings may return after restart. Please retry.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                // Notify a live IME only after the store has invalidated the current generation.
+                val key = TypingPreferences.ADAPTIVE_RESET_REVISION_KEY
+                prefs.edit().putLong(key, prefs.getLong(key, 0L) + 1L).apply()
+            }
+            .show()
+    }
 
     private fun showAddressFormatting(context: FormattingContext) {
         val body = LinearLayout(this).apply {

@@ -36,7 +36,12 @@ data class TypingPreferences(
     val normal: FormattingOptions = FormattingOptions(),
     val web: FormattingOptions = FormattingOptions.DISABLED,
     val email: FormattingOptions = FormattingOptions.DISABLED,
+    val adaptiveWordRanking: Boolean = true,
+    val adaptiveResetRevision: Long = 0L,
 ) {
+    fun adaptiveAllowed(policy: EditorPolicy): Boolean =
+        adaptiveWordRanking && policy.learning && !policy.literal && !policy.address
+
     fun effective(policy: EditorPolicy): FormattingOptions {
         if (policy.literal || policy.password) return FormattingOptions.DISABLED
         val requested = when {
@@ -50,7 +55,11 @@ data class TypingPreferences(
     }
 
     companion object {
+        const val ADAPTIVE_RANKING_KEY = "adaptive_word_ranking"
+        const val ADAPTIVE_RESET_REVISION_KEY = "adaptive_word_ranking_reset_revision"
+
         fun isPreference(key: String?) =
+            key == ADAPTIVE_RANKING_KEY || key == ADAPTIVE_RESET_REVISION_KEY ||
             FormattingContext.entries.any { context ->
                 FormattingOption.entries.any { it.key(context) == key }
             }
@@ -71,6 +80,8 @@ data class TypingPreferences(
                 readContext(FormattingContext.NORMAL),
                 readContext(FormattingContext.WEB),
                 readContext(FormattingContext.EMAIL),
+                prefs.getBoolean(ADAPTIVE_RANKING_KEY, true),
+                prefs.getLong(ADAPTIVE_RESET_REVISION_KEY, 0L),
             )
         }
     }

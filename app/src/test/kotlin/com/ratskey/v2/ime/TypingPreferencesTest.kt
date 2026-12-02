@@ -59,4 +59,18 @@ class TypingPreferencesTest {
         assertTrue(FormattingOption.SWIPE_SPACE.default(FormattingContext.NORMAL))
         assertFalse(FormattingOption.SWIPE_SPACE.default(FormattingContext.WEB))
     }
+    @Test fun adaptiveRankingIsGlobalEnabledByDefaultAndRespectsEditorPrivacy() {
+        val preferences = TypingPreferences()
+        assertTrue(preferences.adaptiveWordRanking)
+        assertTrue(preferences.adaptiveAllowed(text()))
+        assertFalse(preferences.copy(adaptiveWordRanking = false).adaptiveAllowed(text()))
+        assertFalse(preferences.adaptiveAllowed(text(InputType.TYPE_TEXT_VARIATION_URI)))
+        assertFalse(preferences.adaptiveAllowed(text(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)))
+        assertFalse(preferences.adaptiveAllowed(text(InputType.TYPE_TEXT_VARIATION_PASSWORD)))
+        assertFalse(preferences.adaptiveAllowed(text(InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)))
+        assertFalse(preferences.adaptiveAllowed(EditorPolicy.from(InputType.TYPE_CLASS_TEXT,
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)))
+        assertTrue(TypingPreferences.isPreference(TypingPreferences.ADAPTIVE_RANKING_KEY))
+        assertTrue(TypingPreferences.isPreference(TypingPreferences.ADAPTIVE_RESET_REVISION_KEY))
+    }
 }

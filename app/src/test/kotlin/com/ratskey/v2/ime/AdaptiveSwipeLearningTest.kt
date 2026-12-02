@@ -11,6 +11,7 @@ class AdaptiveSwipeLearningTest {
     private class Backend : AdaptiveWordPreferences {
         val records = mutableListOf<Triple<String, String, Boolean>>()
         var ranked = 0
+        override var resetRevision = 0L
         override fun rank(language: String, candidates: List<WordCandidate>): List<WordCandidate> {
             ranked++
             return candidates.reversed()
@@ -88,5 +89,18 @@ class AdaptiveSwipeLearningTest {
         learning.start("en", "cat", true)
         assertFalse(learning.pending)
         learning.finish("en", "cat", true)
+    }
+    @Test
+    fun resetGenerationInvalidatesPendingEvenBeforeSessionReceivesNotification() {
+        val backend = Backend()
+        val learning = AdaptiveSwipeLearning(backend)
+        learning.start("en", "cat", true)
+        backend.resetRevision++
+        assertFalse(learning.pending)
+        learning.finish("en", "cat", true)
+        assertTrue(backend.records.isEmpty())
+        learning.start("en", "cat", true)
+        learning.finish("en", "cat", true)
+        assertEquals(listOf(Triple("en", "cat", false)), backend.records)
     }
 }

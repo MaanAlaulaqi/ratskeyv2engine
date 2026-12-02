@@ -118,6 +118,67 @@ class AdaptiveWordStoreTest {
         pending.close()
     }
 
+    @Test
+    fun resetStatusWaitsForDurableWriteAndFailureCanBeRetried() {
+        val path = folder.newFolder()
+        val queue = ManualExecutor()
+        val store = open(path, queue)
+        repeat(4) {
+            store.record("en", "cat", true)
+            store.record("fr", "cat", true)
+        }
+        queue.drain()
+        val staging = File(path, AdaptiveWordStore.FILE_NAME + ".tmp")
+        assertTrue(staging.mkdir())
+        val outcomes = mutableListOf<Boolean>()
+        val before = store.resetRevision
+        store.reset { outcomes += it }
+        assertTrue(store.resetRevision > before)
+        assertSame(candidates, store.rank("en", candidates))
+        assertSame(candidates, store.rank("fr", candidates))
+        assertTrue(outcomes.isEmpty())
+        queue.drain()
+        assertEquals(listOf(false), outcomes)
+        store.close()
+
+        val reopenedQueue = ManualExecutor()
+        val reopened = open(path, reopenedQueue)
+        reopenedQueue.drain()
+        assertEquals("cat", reopened.rank("en", candidates).first().word)
+        assertEquals("cat", reopened.rank("fr", candidates).first().word)
+        reopened.reset { outcomes += it }
+        assertEquals(listOf(false), outcomes)
+        reopenedQueue.drain()
+        assertEquals(listOf(false, true), outcomes)
+        reopened.close()
+
+        val finalQueue = ManualExecutor()
+        val finalStore = open(path, finalQueue)
+        finalQueue.drain()
+        assertSame(candidates, finalStore.rank("en", candidates))
+        assertSame(candidates, finalStore.rank("fr", candidates))
+        finalStore.close()
+    }
+
+    @Test
+    fun resetRejectsStaleAcceptanceTokenAndCompletesSupersedingRequests() {
+        val path = folder.newFolder()
+        val queue = ManualExecutor()
+        val store = open(path, queue)
+        queue.drain()
+        val oldRevision = store.resetRevision
+        repeat(4) { store.record("en", "cat", true) }
+        val outcomes = mutableListOf<Boolean>()
+        store.reset { outcomes += it }
+        store.reset { outcomes += it }
+        repeat(4) { store.recordIfCurrent("en", "cat", true, oldRevision) }
+        assertSame(candidates, store.rank("en", candidates))
+        assertTrue(outcomes.isEmpty())
+        queue.drain()
+        assertEquals(listOf(true, true), outcomes)
+        store.close()
+    }
+
     private class ManualExecutor : AbstractExecutorService() {
         private var stopped = false
         private val tasks = ArrayDeque<Runnable>()

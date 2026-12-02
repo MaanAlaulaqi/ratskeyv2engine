@@ -15,6 +15,7 @@ import com.ratskey.v2.data.DictionaryRepository
 import com.ratskey.v2.ime.RecognitionCache
 import com.ratskey.v2.ime.SearchQueryConnection
 import com.ratskey.v2.ime.TypingSession
+import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.ui.TouchBatch
 
@@ -23,9 +24,11 @@ internal object AdaptiveRankingAudit {
     private class Feedback : AdaptiveWordPreferences {
         val records = mutableListOf<Triple<String, String, Boolean>>()
         var rankCalls = 0
+        override var resetRevision = 0L
+        var hasPreferences = true
         override fun rank(language: String, candidates: List<WordCandidate>): List<WordCandidate> {
             rankCalls++
-            return candidates.reversed()
+            return if (hasPreferences) candidates.reversed() else candidates
         }
         override fun record(language: String, word: String, explicit: Boolean) {
             records += Triple(language, word, explicit)
@@ -33,6 +36,17 @@ internal object AdaptiveRankingAudit {
     }
 
     fun run(context: Context) {
+        val preferences = context.getSharedPreferences("adaptive-ranking-audit", Context.MODE_PRIVATE)
+        preferences.edit().clear().commit()
+        try {
+            check(TypingPreferences.read(preferences).adaptiveWordRanking)
+            preferences.edit().putBoolean(TypingPreferences.ADAPTIVE_RANKING_KEY, false)
+                .putLong(TypingPreferences.ADAPTIVE_RESET_REVISION_KEY, 7L).commit()
+            val written = TypingPreferences.read(preferences)
+            check(!written.adaptiveWordRanking && written.adaptiveResetRevision == 7L)
+        } finally {
+            preferences.edit().clear().commit()
+        }
         val language = LayoutRepository(context).language("en")
         val geometry = KeyboardGeometry(
             listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").flatMapIndexed { row, chars ->
@@ -66,8 +80,12 @@ internal object AdaptiveRankingAudit {
         check(raw.size >= 2) { "Adaptive audit requires ambiguous recognition" }
         val feedback = Feedback()
         var visible = emptyList<WordCandidate>()
+        var saveOffer: String? = null
         val observer = object : TypingSession.Observer {
-            override fun candidates(words: List<WordCandidate>, typedWord: String?) { visible = words }
+            override fun candidates(words: List<WordCandidate>, typedWord: String?) {
+                visible = words
+                saveOffer = typedWord
+            }
             override fun autoCapitalize(enabled: Boolean) = Unit
         }
         lateinit var session: TypingSession
@@ -92,10 +110,11 @@ internal object AdaptiveRankingAudit {
                     new.selectionStart, new.selectionEnd, new.composingStart, new.composingEnd)
             })
             connection = wrap(edit!!)
+            session.begin(editor, language)
             feedback.records.clear()
             feedback.rankCalls = 0
+            feedback.hasPreferences = true
             session.updateAdaptiveRankingEnabled(true)
-            session.begin(editor, language)
         }
         fun swipe() {
             session.batch(batch)
@@ -163,7 +182,7 @@ internal object AdaptiveRankingAudit {
             swipe()
             val cursor = edit!!.text.length
             check(session.resume(info(options = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING, cursor = cursor), language))
-            check(visible == raw)
+            check(visible.isEmpty()) { "Protected restart retained previous suggestion strip" }
             space()
             check(feedback.records.isEmpty()) { "Pending normal word crossed private restart" }
 
@@ -172,6 +191,38 @@ internal object AdaptiveRankingAudit {
             check(session.resume(info(cursor = edit!!.text.length), language))
             space()
             check(feedback.records.isEmpty()) { "Restarted composition generated feedback" }
+
+            reset()
+            session.explicitText("zzqxzzqx")
+            space()
+            check(saveOffer == "zzqxzzqx") { "Fixture should expose existing explicit save offer" }
+            check(session.resume(info(options = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING,
+                cursor = edit!!.text.length), language))
+            check(saveOffer == null && visible.isEmpty()) { "Protected resume retained save offer" }
+
+            reset()
+            swipe()
+            val composedBeforeReset = edit!!.text
+            feedback.resetRevision++
+            feedback.hasPreferences = false
+            session.updateTypingPreferences(TypingPreferences(adaptiveResetRevision = feedback.resetRevision))
+            check(visible == raw && edit!!.text == composedBeforeReset) {
+                "Reset must immediately restore raw ordering without replacing current editor text"
+            }
+            space()
+            check(feedback.records.isEmpty()) { "Pre-reset pending word was learned" }
+            swipe()
+            val newWord = visible.first().word
+            space()
+            check(feedback.records == listOf(Triple("en", newWord, false))) {
+                "Fresh post-reset swipes should still learn once"
+            }
+
+            reset()
+            swipe()
+            feedback.resetRevision++ // Simulate store reset before IME preference delivery.
+            space()
+            check(feedback.records.isEmpty()) { "Stale acceptance crossed reset generation" }
 
             reset(wrap = { inputConnection ->
                 object : InputConnectionWrapper(inputConnection, false) {

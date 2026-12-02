@@ -68,12 +68,15 @@ class TypingSession(
     private var formatting = typingPreferences.effective(policy)
 
     fun updateAdaptiveRankingEnabled(enabled: Boolean) {
-        adaptive.setEnabled(enabled)
-        refreshSwipeRanking()
+        updateTypingPreferences(typingPreferences.copy(adaptiveWordRanking = enabled))
     }
 
     private val adaptiveEligible: Boolean
-        get() = identity != null && policy.learning && !policy.literal && !policy.address
+        get() = identity != null && typingPreferences.adaptiveAllowed(policy)
+
+    /** The current preference generation also scopes future transient editor evaluations. */
+    internal val adaptiveResetRevision: Long
+        get() = adaptive.revision
 
     /** Keep the existing editor text intact when ranking preferences change. */
     private fun refreshSwipeRanking() {
@@ -87,8 +90,13 @@ class TypingSession(
     }
 
     fun updateTypingPreferences(value: TypingPreferences) {
+        val reset = typingPreferences.adaptiveResetRevision != value.adaptiveResetRevision
+        val rankingChanged = reset || typingPreferences.adaptiveWordRanking != value.adaptiveWordRanking
+        if (reset) adaptive.cancel()
         typingPreferences = value
+        adaptive.setEnabled(value.adaptiveWordRanking)
         refreshFormatting()
+        if (rankingChanged) refreshSwipeRanking()
     }
 
     private fun refreshFormatting() {
@@ -137,9 +145,10 @@ class TypingSession(
             selection.restoreComposition(cursor, composing.length)
             compositionNeedsRestore = true
         }
+        val learningChanged = policy.learning != next.learning
         policy = next
         refreshFormatting()
-        refreshSwipeRanking()
+        if (learningChanged) clearCandidates() else refreshSwipeRanking()
         editorOptions = info.imeOptions
         return true
     }
@@ -221,11 +230,12 @@ class TypingSession(
                 recognize({ it.analyze(input) }) { result ->
                     val raw = result?.candidates.orEmpty()
                     val lang = language?.code.orEmpty()
+                    val revision = adaptive.revision
                     val choices = adaptive.rank(lang, raw, adaptiveEligible)
                     if (choices.isNotEmpty()) {
                         composing = choices.first().word
                         val composed = composeText(composing)
-                        adaptive.start(lang, composing, composed && adaptiveEligible)
+                        adaptive.start(lang, composing, composed && adaptiveEligible, revision)
                         swipeComplete = true
                         pendingSpace = if (formatting.spaceAfterSwipe) PendingSpace.SWIPE else null
                         traces.clear()

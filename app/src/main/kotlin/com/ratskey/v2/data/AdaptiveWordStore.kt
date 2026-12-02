@@ -27,6 +27,7 @@ class AdaptiveWordStore internal constructor(
     private var dirty = false
     private var flushScheduled = false
     private var generation = 0L
+    private val resetCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var closed = false
 
     init { worker.execute(::load) }
@@ -34,23 +35,43 @@ class AdaptiveWordStore internal constructor(
     override fun rank(language: String, candidates: List<WordCandidate>): List<WordCandidate> =
         synchronized(lock) { AdaptiveWordRanker.rank(candidates, language, model, clock()) }
 
-    override fun record(language: String, word: String, explicit: Boolean) {
+    override val resetRevision: Long
+        get() = synchronized(lock) { generation }
+
+    override fun record(language: String, word: String, explicit: Boolean) =
+        synchronized(lock) { recordLocked(language, word, explicit) }
+
+    override fun recordIfCurrent(language: String, word: String, explicit: Boolean, revision: Long) {
         synchronized(lock) {
-            if (closed || !model.record(language, word, explicit, clock())) return
-            dirty = true
-            scheduleLocked()
+            if (generation != revision) return
+            recordLocked(language, word, explicit)
         }
     }
 
-    /** Invalidate pre-reset loading and queued writes as well as the current memory model. */
-    fun reset() {
-        synchronized(lock) {
-            if (closed) return
-            generation++
-            model = AdaptiveWordModel()
-            dirty = true
-            scheduleLocked()
+    private fun recordLocked(language: String, word: String, explicit: Boolean) {
+        if (closed || !model.record(language, word, explicit, clock())) return
+        dirty = true
+        scheduleLocked()
+    }
+
+    /**
+     * Clear memory immediately and invalidate pre-reset pending feedback, loads and queued writes.
+     * Callbacks run on the persistence worker after the new generation is committed (or fails).
+     */
+    fun reset(onFinished: ((Boolean) -> Unit)? = null): Long {
+        val revision = synchronized(lock) {
+            if (closed) null else {
+                generation++
+                model = AdaptiveWordModel()
+                if (onFinished != null) resetCallbacks += onFinished
+                dirty = true
+                scheduleLocked()
+                generation
+            }
         }
+        if (revision != null) return revision
+        onFinished?.invoke(false)
+        return resetRevision
     }
 
     private fun scheduleLocked() {
@@ -85,15 +106,24 @@ class AdaptiveWordStore internal constructor(
                 dirty = false
                 generation to model.entries()
             }
-            if (!writeFile(epoch, entries)) {
-                val superseded = synchronized(lock) {
-                    dirty = true
-                    (epoch != generation).also { if (!it) flushScheduled = false }
+            val result = writeFile(epoch, entries)
+            val (callbacks, failed) = synchronized(lock) {
+                if (epoch != generation) {
+                    // A newer reset superseded this snapshot; its pending write and callbacks
+                    // stay together until the new generation is durable.
+                    emptyList<(Boolean) -> Unit>() to false
+                } else {
+                    val failed = result == WriteResult.FAILED
+                    if (failed) {
+                        dirty = true
+                        flushScheduled = false
+                    }
+                    resetCallbacks.toList().also { resetCallbacks.clear() } to failed
                 }
-                // Honor a superseding reset even if the obsolete write failed. Otherwise retry
-                // on the next record/reset; never spin on an unavailable filesystem.
-                if (!superseded) return
             }
+            callbacks.forEach { callback -> runCatching { callback(!failed) } }
+            // Retry a failed write on the next record/reset; don't spin on a bad filesystem.
+            if (failed) return
         }
     }
 
@@ -123,7 +153,9 @@ class AdaptiveWordStore internal constructor(
         }
     }
 
-    private fun writeFile(epoch: Long, entries: List<AdaptiveWordModel.Entry>): Boolean {
+    private enum class WriteResult { COMMITTED, SUPERSEDED, FAILED }
+
+    private fun writeFile(epoch: Long, entries: List<AdaptiveWordModel.Entry>): WriteResult {
         val staging = File(file.parentFile, file.name + ".tmp")
         return try {
             file.parentFile?.mkdirs()
@@ -143,9 +175,15 @@ class AdaptiveWordStore internal constructor(
             }
             // The rename and generation check are indivisible with respect to reset. Data encoding
             // and fsync are outside the lock; a superseded staging file can never be published.
-            synchronized(lock) { epoch != generation || staging.renameTo(file) }
+            synchronized(lock) {
+                when {
+                    epoch != generation -> WriteResult.SUPERSEDED
+                    staging.renameTo(file) -> WriteResult.COMMITTED
+                    else -> WriteResult.FAILED
+                }
+            }
         } catch (_: IOException) {
-            false
+            WriteResult.FAILED
         } finally {
             staging.delete()
         }
