@@ -8,6 +8,7 @@ import com.ratskey.engine.KeyboardGeometry
 import com.ratskey.engine.RecognitionResult
 import com.ratskey.engine.WordCandidate
 import com.ratskey.engine.WordRecognitionEngine
+import com.ratskey.v2.data.AdaptiveWordPreferences
 import com.ratskey.v2.layout.Language
 import com.ratskey.v2.ui.KeyTap
 import com.ratskey.v2.ui.TouchBatch
@@ -20,6 +21,7 @@ class TypingSession(
     private val connection: () -> InputConnection?,
     private val cache: RecognitionCache,
     private val observer: Observer,
+    adaptivePreferences: AdaptiveWordPreferences? = null,
 ) {
     interface Observer {
         fun candidates(words: List<WordCandidate>, typedWord: String?)
@@ -28,6 +30,7 @@ class TypingSession(
     }
 
     private val selection = SelectionState()
+    private val adaptive = AdaptiveSwipeLearning(adaptivePreferences)
     private val trackpad =
         CursorTrackpad(connection) { start, end ->
             val accepted = connection()?.setSelection(start, end) == true
@@ -51,6 +54,7 @@ class TypingSession(
     private enum class PendingSpace { SWIPE, PUNCTUATION }
     private var pendingSpace: PendingSpace? = null
     private var currentCandidates = emptyList<WordCandidate>()
+    private var rawSwipeCandidates = emptyList<WordCandidate>()
 
     private data class CompletedCorrection(val text: String, val delimiter: String)
 
@@ -62,6 +66,25 @@ class TypingSession(
     private var editorOptions = 0
     private var typingPreferences = TypingPreferences()
     private var formatting = typingPreferences.effective(policy)
+
+    fun updateAdaptiveRankingEnabled(enabled: Boolean) {
+        adaptive.setEnabled(enabled)
+        refreshSwipeRanking()
+    }
+
+    private val adaptiveEligible: Boolean
+        get() = identity != null && policy.learning && !policy.literal && !policy.address
+
+    /** Keep the existing editor text intact when ranking preferences change. */
+    private fun refreshSwipeRanking() {
+        val lang = language?.code ?: return
+        if (!swipeComplete || rawSwipeCandidates.isEmpty() || currentCandidates.isEmpty()) return
+        val ranked = adaptive.rank(lang, rawSwipeCandidates, adaptiveEligible)
+        if (ranked != currentCandidates) {
+            currentCandidates = ranked
+            observer.candidates(ranked, null)
+        }
+    }
 
     fun updateTypingPreferences(value: TypingPreferences) {
         typingPreferences = value
@@ -94,6 +117,8 @@ class TypingSession(
     /** Resume only a verified normal editor; never carry state across password boundaries. */
     fun resume(info: EditorInfo, language: Language): Boolean {
         trackpad.end()
+        // Restarted or reconfigured editors must not finalize older preference events.
+        adaptive.cancel()
         val next = EditorPolicy.from(info)
         if (
             policy.literal ||
@@ -114,6 +139,7 @@ class TypingSession(
         }
         policy = next
         refreshFormatting()
+        refreshSwipeRanking()
         editorOptions = info.imeOptions
         return true
     }
@@ -159,6 +185,7 @@ class TypingSession(
     }
 
     private fun clearLocal() {
+        adaptive.cancel()
         composing = ""
         explicitAlternate = false
         compositionNeedsRestore = false
@@ -171,6 +198,7 @@ class TypingSession(
 
     private fun clearCandidates() {
         currentCandidates = emptyList()
+        rawSwipeCandidates = emptyList()
         completedCorrection = null
         eligibleToLearn = null
         observer.candidates(emptyList(), null)
@@ -191,14 +219,18 @@ class TypingSession(
                 prepareNextWord()
                 val input = (traces + batch.traces).distinctBy { it.tag }
                 recognize({ it.analyze(input) }) { result ->
-                    val choices = result?.candidates.orEmpty()
+                    val raw = result?.candidates.orEmpty()
+                    val lang = language?.code.orEmpty()
+                    val choices = adaptive.rank(lang, raw, adaptiveEligible)
                     if (choices.isNotEmpty()) {
                         composing = choices.first().word
-                        composeText(composing)
+                        val composed = composeText(composing)
+                        adaptive.start(lang, composing, composed && adaptiveEligible)
                         swipeComplete = true
                         pendingSpace = if (formatting.spaceAfterSwipe) PendingSpace.SWIPE else null
                         traces.clear()
                         currentCandidates = choices
+                        rawSwipeCandidates = raw
                         observer.candidates(choices, null)
                     } else {
                         // A failed swipe never invents a dictionary word.
@@ -376,22 +408,36 @@ class TypingSession(
                     observer.candidates(choices, eligibleToLearn)
                 }
             } else {
-                finishWord()
+                finishWord(acceptSwipe = true)
                 commitDelimiter(value)
             }
         }
     }
 
     private fun prepareNextWord() {
-        if (swipeComplete) finishWord(keepSpace = true)
+        if (swipeComplete) finishWord(keepSpace = true, acceptSwipe = true)
         if (pendingSpace != null) {
             commitText(" ")
             pendingSpace = null
         }
     }
 
-    private fun finishWord(keepSpace: Boolean = false) {
-        if (composing.isNotEmpty()) connection()?.finishComposingText()
+    private fun finishWord(keepSpace: Boolean = false, acceptSwipe: Boolean = false) {
+        val editor = connection()
+        val word = composing
+        val lang = language?.code.orEmpty()
+        val editorIdentity = identity
+        // Only deliberate forward progress accepts a swipe. Cursor moves, deletions, editor
+        // restarts and session disposal must not reinforce a merely visible candidate.
+        val verify = acceptSwipe && swipeComplete && adaptiveEligible && adaptive.pending &&
+            editor != null && selection.compositionOrigin?.plus(word.length) == selection.cursorEnd &&
+            selection.canResume(selection.cursorEnd, selection.cursorEnd) && verifiedWord(editor, word)
+        val finished = word.isNotEmpty() && editor?.finishComposingText() == true
+        if (verify && finished && connection() === editor &&
+            identity == editorIdentity && adaptiveEligible && language?.code == lang &&
+            verifiedWord(editor, word)
+        ) adaptive.finish(lang, word, true)
+        else adaptive.cancel()
         selection.finishComposition()
         composing = ""
         explicitAlternate = false
@@ -402,6 +448,12 @@ class TypingSession(
         if (!keepSpace) pendingSpace = null
         clearCandidates()
     }
+
+    private fun verifiedWord(editor: InputConnection, word: String): Boolean =
+        word.isNotEmpty() && runCatching {
+            editor.getSelectedText(0).isNullOrEmpty() &&
+                editor.getTextBeforeCursor(word.length, 0)?.toString() == word
+        }.getOrDefault(false)
 
     private fun commitDelimiter(value: String) {
         val editor = connection() ?: return
@@ -433,8 +485,12 @@ class TypingSession(
             if (policy.literal || candidate !in currentCandidates) return@run
             val editor = connection() ?: return@run
             if (swipeComplete) {
+                val previous = composing
+                val valid = !adaptive.pending || verifiedWord(editor, previous)
                 composing = candidate.word
-                composeText(composing)
+                val composed = composeText(composing)
+                adaptive.choose(language?.code.orEmpty(), previous, composing,
+                    valid && composed && adaptiveEligible)
             } else {
                 val correction = completedCorrection ?: return@run
                 val previous = correction.text + correction.delimiter
@@ -498,6 +554,7 @@ class TypingSession(
     fun deleteKey() = run { delete() }
 
     private fun delete() {
+        adaptive.cancel()
         reconcileComposition(replaceCompleted = true)
         val editor = connection() ?: return
         pendingSpace = null
@@ -544,7 +601,7 @@ class TypingSession(
     }
 
     private fun enter() {
-        finishWord()
+        finishWord(acceptSwipe = true)
         val action = editorOptions and EditorInfo.IME_MASK_ACTION
         if (
             action != EditorInfo.IME_ACTION_NONE &&
@@ -556,9 +613,10 @@ class TypingSession(
         sendKey(KeyEvent.KEYCODE_ENTER)
     }
 
-    private fun composeText(value: String) {
-        if (connection()?.setComposingText(value, 1) == true)
-            selection.replaceText(value.length, true)
+    private fun composeText(value: String): Boolean {
+        val accepted = connection()?.setComposingText(value, 1) == true
+        if (accepted) selection.replaceText(value.length, true)
+        return accepted
     }
 
     private fun commitText(value: String) {

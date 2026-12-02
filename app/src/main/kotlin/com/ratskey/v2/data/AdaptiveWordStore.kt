@@ -19,7 +19,7 @@ class AdaptiveWordStore internal constructor(
     directory: File,
     private val clock: () -> Long = System::currentTimeMillis,
     private val worker: ExecutorService = Executors.newSingleThreadExecutor(),
-) : AutoCloseable {
+) : AdaptiveWordPreferences, AutoCloseable {
     private val file = File(directory, FILE_NAME)
     private val lock = Any()
     private var model = AdaptiveWordModel()
@@ -31,10 +31,10 @@ class AdaptiveWordStore internal constructor(
 
     init { worker.execute(::load) }
 
-    fun rank(language: String, candidates: List<WordCandidate>): List<WordCandidate> =
+    override fun rank(language: String, candidates: List<WordCandidate>): List<WordCandidate> =
         synchronized(lock) { AdaptiveWordRanker.rank(candidates, language, model, clock()) }
 
-    fun record(language: String, word: String, explicit: Boolean) {
+    override fun record(language: String, word: String, explicit: Boolean) {
         synchronized(lock) {
             if (closed || !model.record(language, word, explicit, clock())) return
             dirty = true

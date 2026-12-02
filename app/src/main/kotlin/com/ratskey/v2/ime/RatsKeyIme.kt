@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import com.ratskey.engine.WordCandidate
 import com.ratskey.v2.data.DictionaryRepository
+import com.ratskey.v2.data.AdaptiveWordStore
 import com.ratskey.v2.data.ThemeStore
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.Language
@@ -146,7 +147,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     if (::keyboard.isInitialized && language.code == code) renderStrip()
                 }
             }
-        session = TypingSession({ currentInputConnection }, recognitionCache, this)
+        session = TypingSession({ currentInputConnection }, recognitionCache, this,
+            AdaptiveWordStore.get(applicationContext))
         recognitionCache.warm(language)
     }
 
