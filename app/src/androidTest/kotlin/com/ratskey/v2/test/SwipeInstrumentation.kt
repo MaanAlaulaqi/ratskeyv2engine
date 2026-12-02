@@ -17,6 +17,8 @@ import com.ratskey.engine.TraceBuilder
 import com.ratskey.engine.WordRecognitionEngine
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.ui.SetupActivity
+import com.ratskey.v2.ui.settings.SettingsCategoryActivity
+import com.ratskey.v2.ui.FieldConfigurationActivity
 
 /** Native instrumentation smoke test, requiring a dedicated emulator with this IME selected. */
 class SwipeInstrumentation : Instrumentation() {
@@ -37,6 +39,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var rawEditorAuditOnly = false
     private var nativeImeAuditOnly = false
     private var symbolHistoryAuditOnly = false
+    private var dashboardAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -56,6 +59,7 @@ class SwipeInstrumentation : Instrumentation() {
         rawEditorAuditOnly = arguments?.getString("rawEditorAuditOnly") == "true"
         nativeImeAuditOnly = arguments?.getString("nativeImeAuditOnly") == "true"
         symbolHistoryAuditOnly = arguments?.getString("symbolHistoryAuditOnly") == "true"
+        dashboardAuditOnly = arguments?.getString("dashboardAuditOnly") == "true"
         start()
     }
 
@@ -72,6 +76,11 @@ class SwipeInstrumentation : Instrumentation() {
 
     override fun onStart() {
         try {
+            if (dashboardAuditOnly) {
+                runDashboardAudit()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             if (symbolHistoryAuditOnly) {
                 SymbolHistoryAudit.run(this)
                 report.appendLine("PASS live symbol history permission across picker privacy changes")
@@ -304,6 +313,7 @@ class SwipeInstrumentation : Instrumentation() {
                 )
                     as SetupActivity
             val settings = targetContext.getSharedPreferences("keyboard_preferences", 0)
+            val feedbackPage = openSettingsPage(activity, SettingsCategoryActivity::class.java, "Sound & haptics")
             runOnMainSync {
                 fun findSwitch(view: android.view.View, label: String): android.widget.Switch? {
                     if (view is android.widget.Switch && view.text.toString() == label) return view
@@ -316,10 +326,10 @@ class SwipeInstrumentation : Instrumentation() {
                     return null
                 }
                 val sound =
-                    findSwitch(activity.window.decorView, "Sound on keypress")
+                    findSwitch(feedbackPage.window.decorView, "Sound on keypress")
                         ?: error("Missing sound switch")
                 val vibration =
-                    findSwitch(activity.window.decorView, "Vibrate on keypress and gestures")
+                    findSwitch(feedbackPage.window.decorView, "Vibrate on keypress and gestures")
                         ?: error("Missing vibration switch")
                 sound.isChecked = true
                 check(
@@ -334,7 +344,9 @@ class SwipeInstrumentation : Instrumentation() {
                 )
                 vibration.isChecked = false
             }
-            report.appendLine("PASS feedback preferences toggle independently")
+            runOnMainSync { feedbackPage.finish() }
+            waitForIdleSync()
+            report.appendLine("PASS dashboard opens dedicated feedback settings and preferences toggle independently")
             val normal = activity.findViewById<EditText>(android.R.id.input)
             val password = activity.findViewById<EditText>(android.R.id.edit)
             focus(activity, normal)
@@ -1844,18 +1856,7 @@ class SwipeInstrumentation : Instrumentation() {
             SystemClock.sleep(150)
         }
         fun openWebSettings() {
-            runOnMainSync {
-                activity.getSystemService(InputMethodManager::class.java)
-                    .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
-                fun find(view: android.view.View): android.widget.Button? {
-                    if (view is android.widget.Button && view.text.startsWith("Per text field type configuration")) return view
-                    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
-                        find(view.getChildAt(i))?.let { return it }
-                    }
-                    return null
-                }
-                check(find(activity.window.decorView)?.performClick() == true)
-            }
+            openSettingsPage(activity, FieldConfigurationActivity::class.java, "Per text field type configuration")
             await("dedicated field settings page") {
                 nodes().any { it.text?.toString() == "Back to keyboard settings" }
             }
@@ -2249,10 +2250,9 @@ class SwipeInstrumentation : Instrumentation() {
             }
             return uiAutomation.windows.asSequence().mapNotNull { it.root }.flatMap { walk(it) }
         }
+        val appearancePage = openSettingsPage(activity, SettingsCategoryActivity::class.java, "Appearance")
         try {
             runOnMainSync {
-                activity.getSystemService(InputMethodManager::class.java)
-                    .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
                 fun find(view: android.view.View): android.widget.Button? {
                     if (view is android.widget.Button && view.text.startsWith("Keyboard text size")) return view
                     if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
@@ -2260,7 +2260,7 @@ class SwipeInstrumentation : Instrumentation() {
                     }
                     return null
                 }
-                check(find(activity.window.decorView)?.performClick() == true)
+                check(find(appearancePage.window.decorView)?.performClick() == true)
             }
             await("key size slider") {
                 nodes().firstOrNull { it.contentDescription?.toString() == "Key labels" }
@@ -2281,6 +2281,8 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS typography dialog adjusts and saves key text size")
         } finally {
             original.write(prefs)
+            runOnMainSync { appearancePage.finish() }
+            waitForIdleSync()
         }
     }
 
@@ -2296,8 +2298,19 @@ class SwipeInstrumentation : Instrumentation() {
         val password = activity.findViewById<EditText>(android.R.id.edit)
         var webView: android.webkit.WebView? = null
         fun tapEditor(view: android.view.View) {
+            if (view is EditText && (view.id == android.R.id.input || view.id == android.R.id.edit)) {
+                runOnMainSync { activity.showTestEditor(view) }
+                waitForIdleSync()
+            }
             val bounds = Rect()
-            runOnMainSync { check(view.getGlobalVisibleRect(bounds)) }
+            await("visible native editor ${view.id}") {
+                var visible = false
+                runOnMainSync {
+                    view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), true)
+                    visible = view.getGlobalVisibleRect(bounds) && bounds.height() > 0
+                }
+                visible
+            }
             tap(bounds.exactCenterX(), bounds.exactCenterY())
         }
         fun imeVisible(): Boolean = uiAutomation.windows.any { window ->
@@ -2397,7 +2410,9 @@ class SwipeInstrumentation : Instrumentation() {
                             loaded.set(true)
                         }
                     }
-                    activity.addContentView(this, android.widget.FrameLayout.LayoutParams(-1, -1))
+                    // Replace the test dashboard rather than stacking another focusable
+                    // window-sized child over it; this fixture represents an unrelated host.
+                    activity.setContentView(this, android.widget.FrameLayout.LayoutParams(-1, -1))
                     loadDataWithBaseURL(null, "<!doctype html><html><head>" +
                         "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
                         "</head><body><label for='secret'>Dummy web password</label>" +
@@ -2733,8 +2748,91 @@ class SwipeInstrumentation : Instrumentation() {
         setEditor("")
     }
 
+    private fun runDashboardAudit() {
+        val activity = startActivitySync(Intent(targetContext, SetupActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SetupActivity
+        fun findLabel(root: android.view.View, label: String, clickable: Boolean = false): android.view.View? {
+            val matches = root.contentDescription?.toString()?.startsWith(label, ignoreCase = true) == true ||
+                (root is android.widget.TextView && root.text.toString().startsWith(label, ignoreCase = true))
+            if (root.isShown && matches && (!clickable || root.isClickable)) return root
+            if (root is android.view.ViewGroup) for (i in 0 until root.childCount) {
+                findLabel(root.getChildAt(i), label, clickable)?.let { return it }
+            }
+            return null
+        }
+        fun click(label: String) {
+            runOnMainSync {
+                check(findLabel(activity.window.decorView, label, true)?.performClick() == true) { "Missing dashboard action $label" }
+            }
+            waitForIdleSync()
+        }
+        try {
+            val normal = activity.findViewById<EditText>(android.R.id.input)
+            val password = activity.findViewById<EditText>(android.R.id.edit)
+            runOnMainSync {
+                check(!normal.isShown && !password.isShown) { "Test input should begin collapsed" }
+                check(findLabel(activity.window.decorView, "RatsKey is active") != null)
+            }
+            click("Test input")
+            runOnMainSync {
+                check(normal.isShown && !password.isShown)
+                normal.setText("normal demo")
+            }
+            click("Password")
+            runOnMainSync {
+                check(!normal.isShown && password.isShown && password.text.isEmpty())
+                password.setText("dummy")
+                check(!normal.isSaveEnabled && !password.isSaveEnabled)
+            }
+            click("Normal")
+            runOnMainSync {
+                check(normal.isShown && !password.isShown && normal.text.toString() == "normal demo")
+                check(password.text.isEmpty()) { "Dummy password retained after changing modes" }
+            }
+            click("Test input")
+            runOnMainSync { check(!normal.isShown && !password.isShown) }
+            report.appendLine("PASS dashboard active status and collapsible normal/password modes with isolated non-saved buffers")
+            for (label in listOf("Language & layout", "Typing & gestures", "Appearance", "Sound & haptics", "System & privacy")) {
+                val detail = openSettingsPage(activity, SettingsCategoryActivity::class.java, label)
+                runOnMainSync {
+                    check(findLabel(detail.window.decorView, label) != null) { "Wrong category page: $label" }
+                    detail.finish()
+                }
+                waitForIdleSync()
+            }
+            val field = openSettingsPage(activity, FieldConfigurationActivity::class.java, "Per text field type configuration")
+            runOnMainSync { field.finish() }
+            report.appendLine("PASS all six settings dashboard categories open their dedicated pages and return")
+        } finally {
+            runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun <T : Activity> openSettingsPage(activity: SetupActivity, type: Class<T>, label: String): T {
+        val monitor = addMonitor(type.name, null, false)
+        try {
+            runOnMainSync {
+                activity.getSystemService(InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
+                fun find(view: android.view.View): android.view.View? {
+                    if (view.isClickable && (view.contentDescription?.toString()?.startsWith(label, ignoreCase = true) == true ||
+                            (view is android.widget.TextView && view.text.toString().startsWith(label, ignoreCase = true)))) return view
+                    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                        find(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                check(find(activity.window.decorView)?.performClick() == true) { "Missing settings category: $label" }
+            }
+            return type.cast(requireNotNull(waitForMonitorWithTimeout(monitor, 10_000)) { "Category did not open: $label" })!!
+        } finally {
+            removeMonitor(monitor)
+        }
+    }
+
     private fun focus(activity: Activity, edit: EditText) {
         runOnMainSync {
+            if (activity is SetupActivity) activity.showTestEditor(edit)
             edit.requestFocus()
             edit.setSelection(edit.text.length)
             edit.requestRectangleOnScreen(Rect(0, 0, edit.width, edit.height), true)
