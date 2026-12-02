@@ -8,18 +8,15 @@ import android.widget.Button
 import android.widget.LinearLayout
 import com.ratskey.v2.R
 import com.ratskey.v2.data.ThemeStore
-import com.ratskey.v2.data.forTypingLanguage
-import com.ratskey.v2.ime.ShiftMode
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.LayoutRepository
-import com.ratskey.v2.layout.PositionedKey
-import com.ratskey.v2.ui.GestureKeyboardView
 import com.ratskey.v2.ui.KeyboardHeightPolicy
 import com.ratskey.v2.ui.KeyboardTypography
 import com.ratskey.v2.ui.ThemeManagerActivity
-import com.ratskey.v2.ui.TouchBatch
 import com.ratskey.v2.ui.heightLabel
 import com.ratskey.v2.ui.settings.SettingsPage
+import com.ratskey.v2.ui.settings.appearance.preview.KeyboardPreviewCache
+import com.ratskey.v2.ui.settings.appearance.preview.KeyboardPreviewView
 import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
 import com.ratskey.v2.ui.settings.designsystem.SettingsTokens
 import com.ratskey.v2.ui.showTypographyDialog
@@ -32,7 +29,7 @@ internal class AppearanceSettingsPage(
     private val themes = ThemeStore(activity)
     private val layouts = LayoutRepository(activity)
     private val selection = KeyboardSelection(prefs, layouts)
-    private lateinit var preview: GestureKeyboardView
+    private lateinit var preview: KeyboardPreviewView
     private lateinit var themeButton: Button
     private lateinit var densityButton: Button
     private lateinit var heightButton: Button
@@ -42,6 +39,7 @@ internal class AppearanceSettingsPage(
             if (resumed && !activity.isDestroyed) {
                 if (KeyboardSelection.isSelectionPreference(key)) refreshTheme()
                 if (key == "picker_density" || KeyboardHeightPolicy.isPreference(key)) refreshSizing()
+                if (KeyboardTypography.isPreference(key)) refreshTheme()
             }
         }
     }
@@ -65,15 +63,9 @@ internal class AppearanceSettingsPage(
         chrome.addRow(appearance, heightButton)
         appearance.addView(chrome.text(label(R.string.settings_keyboard_height_note), 13f, muted = true))
 
-        // Retain the existing live appearance preview until the synthetic renderer migration.
-        preview = GestureKeyboardView(activity, layouts, object : GestureKeyboardView.Events {
-            override fun capital() = false
-            override fun shiftMode() = ShiftMode.OFF
-            override fun canRecognize() = false
-            override fun onBatch(batch: TouchBatch) {}
-            override fun onModifier(code: Int) {}
-            override fun onLongPress(key: PositionedKey, capital: Boolean) = false
-        })
+        preview = KeyboardPreviewView(activity, KeyboardPreviewCache(activity, layouts)).apply {
+            contentDescription = label(R.string.preview_sample_keyboard_appearance)
+        }
         body.addView(preview, LinearLayout.LayoutParams(-1, -2))
         val chromeCard = chrome.card(body, label(R.string.settings_chrome_heading))
         chrome.addRow(chromeCard, chrome.toggle(label(R.string.settings_follow_theme_accent),
@@ -100,7 +92,7 @@ internal class AppearanceSettingsPage(
             else label(R.string.settings_height_smallest)
         heightButton.isEnabled = step > 0
         heightButton.alpha = if (step > 0) 1f else .8f
-        preview.heightStep = step
+        refreshTheme()
     }
 
     private fun chooseDensity() {
@@ -116,10 +108,8 @@ internal class AppearanceSettingsPage(
     private fun refreshTheme() {
         val active = themes.active()
         val state = selection.current()
-        val (display, alpha) = layouts.names(state.language, state.layout)
-        preview.showLayout(display, alpha)
-        preview.theme = active.forTypingLanguage(state.language.code)
-        preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
+        preview.show(active, state, KeyboardTypography.read(prefs, active.appearance.typography),
+            prefs.getInt(heightPreferenceKey(), 0))
         themeButton.text = activity.getString(R.string.settings_theme_profiles_value, active.name)
     }
 

@@ -40,6 +40,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var nativeImeAuditOnly = false
     private var symbolHistoryAuditOnly = false
     private var dashboardAuditOnly = false
+    private var galleryAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -60,6 +61,7 @@ class SwipeInstrumentation : Instrumentation() {
         nativeImeAuditOnly = arguments?.getString("nativeImeAuditOnly") == "true"
         symbolHistoryAuditOnly = arguments?.getString("symbolHistoryAuditOnly") == "true"
         dashboardAuditOnly = arguments?.getString("dashboardAuditOnly") == "true"
+        galleryAuditOnly = arguments?.getString("galleryAuditOnly") == "true"
         start()
     }
 
@@ -76,6 +78,11 @@ class SwipeInstrumentation : Instrumentation() {
 
     override fun onStart() {
         try {
+            if (galleryAuditOnly) {
+                GalleryPreviewAudit.run(this, report)
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             if (dashboardAuditOnly) {
                 runDashboardAudit()
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
@@ -193,6 +200,7 @@ class SwipeInstrumentation : Instrumentation() {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
             }
+            GalleryPreviewAudit.run(this, report)
             PersonalizationEditorAudit.run(this, report)
             if (personalizationAuditOnly) {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })

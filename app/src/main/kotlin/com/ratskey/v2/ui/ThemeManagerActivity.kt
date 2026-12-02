@@ -3,6 +3,8 @@ package com.ratskey.v2.ui
 import com.ratskey.v2.R
 import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
 import com.ratskey.v2.ui.settings.designsystem.SettingsTokens
+import com.ratskey.v2.ui.settings.appearance.gallery.ThemeGallery
+import com.ratskey.v2.ui.settings.appearance.preview.KeyboardPreviewCache
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -195,46 +197,27 @@ class ThemeManagerActivity : Activity() {
         keyboard = null
         sample = null
         frame()
-        header(getString(R.string.appearance_profiles), getString(R.string.theme_library_subtitle))
+        val settingsChrome = SettingsChrome(this, chrome)
+        root.addView(settingsChrome.appBar(getString(R.string.appearance_profiles), getString(R.string.action_back)) { finish() })
+        root.addView(text(getString(R.string.theme_library_subtitle), 14f).apply { setTextColor(chrome.mutedText) })
         scrollBody()
         if (store.hasStorageIssue()) body.addView(text(getString(R.string.theme_storage_warning), 14f))
-        body.addView(action(getString(R.string.theme_create_custom_profile)) { duplicate(store.active(), true) })
-        body.addView(action(getString(R.string.theme_randomize_appearance)) { quickRandomize() })
-        section(getString(R.string.theme_custom_profiles))
-        val custom = store.profiles().filter { store.isCustom(it.name) }
-        if (custom.isEmpty())
-            body.addView(text(getString(R.string.theme_empty_custom_profiles), 14f))
-        custom.forEach { profileRow(it, true) }
-        section(getString(R.string.theme_built_in_profiles))
-        store.presets.forEach { profileRow(it, false) }
+        // All cards use the same typing-language/layout snapshot and a bounded paint-only scene cache.
+        val selection = KeyboardSelection(prefs, previewLayouts).current()
+        val heightKey = KeyboardHeightPolicy.preferenceKey(
+            resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+        val active = store.active()
+        val profiles = store.profiles()
+        val builtIns = store.presets
+        val builtInNames = builtIns.mapTo(HashSet()) { it.name }
+        val gallery = ThemeGallery(this, settingsChrome, KeyboardPreviewCache(this, previewLayouts),
+            selection, prefs, prefs.getInt(heightKey, 0), active.name)
+        gallery.addActions(body, { duplicate(active, true) }, ::quickRandomize)
+        gallery.addGroup(body, R.string.theme_custom_profiles, profiles.filter { it.name !in builtInNames },
+            custom = true, onProfile = ::options)
+        gallery.addGroup(body, R.string.theme_built_in_profiles, builtIns,
+            custom = false, onProfile = ::options)
         root.addView(action(getString(R.string.action_done)) { finish() })
-    }
-
-    private fun profileRow(theme: KeyboardTheme, custom: Boolean) {
-        val line =
-            row().apply {
-                background = controlSurface(false)
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-            }
-        val palette = row()
-        listOf(theme.deck, theme.key, theme.function, theme.accent).forEach { color ->
-            palette.addView(
-                View(this).apply { background = surface(color, 4) },
-                LinearLayout.LayoutParams(dp(17), dp(28)).apply { marginEnd = dp(2) },
-            )
-        }
-        line.addView(palette)
-        line.addView(
-            text(if (store.active().name == theme.name) getString(R.string.theme_profile_display, theme.name) else theme.name),
-            LinearLayout.LayoutParams(0, -2, 1f),
-        )
-        line.addView(text("›", 22f))
-        line.minimumHeight = dp(60)
-        line.isFocusable = true
-        line.contentDescription =
-            getString(if (store.active().name == theme.name) R.string.theme_profile_active_description else R.string.theme_profile_description, theme.name)
-        line.setOnClickListener { options(theme, custom) }
-        body.addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
     }
 
     private enum class ProfileAction(val labelRes: Int) {

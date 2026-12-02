@@ -340,9 +340,9 @@ class GestureKeyboardView(
         val portrait =
             resources.configuration.orientation !=
                 android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        val minHeight = ((if (portrait) 1.45f else 1.14f) * dpi / 4).toInt()
-        val maxHeight = (metrics.heightPixels * (if (portrait) 0.45f else 0.53f) / 4).toInt()
-        val automaticRowHeight = minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
+        val automaticRowHeight = KeyboardHeightPolicy.automaticRowHeightPx(
+            density, dpi, metrics.heightPixels, portrait,
+        )
         val nextRowHeight =
             previewHeightDp?.let {
                 (it * density / layouts.rowCount(displayName)).roundToInt().coerceAtLeast(1)

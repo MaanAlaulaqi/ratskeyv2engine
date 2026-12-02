@@ -2,6 +2,7 @@ package com.ratskey.v2.ui
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class KeyboardHeightPolicyTest {
     @Test
@@ -27,6 +28,17 @@ class KeyboardHeightPolicyTest {
         }
         assertFalse(KeyboardHeightPolicy.isResizeDrag(-80f, 0f, 40f))
         assertFalse(KeyboardHeightPolicy.isResizeDrag(80f, 0f, 40f))
+    }
+
+    @Test
+    fun sharedPreviewSizingMatchesOriginalAutomaticRowGeometry() {
+        for (portrait in listOf(true, false)) for (density in listOf(.75f, 1f, 1.5f, 2.625f, 4f))
+            for (dpi in listOf(100f, 160f, 300f, 440f, 640f)) for (height in listOf(300, 960, 1920, 2560)) {
+                val originalMin = ((if (portrait) 1.45f else 1.14f) * dpi / 4).toInt()
+                val originalMax = (height * (if (portrait) .45f else .53f) / 4).toInt()
+                val expected = minOf(maxOf((55 * density).roundToInt(), originalMin), originalMax.coerceAtLeast(1))
+                assertEquals(expected, KeyboardHeightPolicy.automaticRowHeightPx(density, dpi, height, portrait))
+            }
     }
 
     @Test

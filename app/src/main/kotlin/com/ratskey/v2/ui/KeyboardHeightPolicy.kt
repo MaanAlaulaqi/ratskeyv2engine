@@ -25,6 +25,13 @@ internal object KeyboardHeightPolicy {
         return upward >= keyUnit * 1.25f && abs(dx) <= upward * .25f
     }
 
+    /** Accepted baseline row size; both the live keyboard and read-only previews use this. */
+    fun automaticRowHeightPx(density: Float, dpi: Float, screenHeightPx: Int, portrait: Boolean): Int {
+        val minHeight = ((if (portrait) 1.45f else 1.14f) * dpi / 4).toInt()
+        val maxHeight = (screenHeightPx * (if (portrait) 0.45f else 0.53f) / 4).toInt()
+        return minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
+    }
+
     fun screenBudgetPx(screenHeightPx: Int, landscape: Boolean, reservedPx: Int = 0): Int =
         ((screenHeightPx.coerceAtLeast(1) * if (landscape) .68f else .62f).toInt() -
             reservedPx.coerceAtLeast(0)).coerceAtLeast(1)
