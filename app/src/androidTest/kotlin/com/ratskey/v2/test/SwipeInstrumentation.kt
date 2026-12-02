@@ -275,12 +275,10 @@ class SwipeInstrumentation : Instrumentation() {
                 }
                 SystemClock.sleep(450)
                 screenshot("theme-editor")
-                clickLabel("Base color", true)
-                await("touch color picker") {
-                    nodes().any {
-                        it.contentDescription?.toString() ==
-                            "Saturation and brightness color picker"
-                    }
+                clickLabel("Keyboard background", true)
+                await("role color sheet with accessible brightness and exact color controls") {
+                    nodes().any { it.contentDescription?.toString() == "Brightness" } &&
+                        nodes().any { it.className?.toString() == "android.widget.EditText" }
                 }
                 screenshot("theme-color-picker")
                 await("exact hex input") {
@@ -297,6 +295,7 @@ class SwipeInstrumentation : Instrumentation() {
                         ) == true
                 }
                 clickLabel("Apply")
+                clickLabel("Save")
                 clickLabel("Save & activate")
                 await("saved picker color") { themeStore.active().deck == 0xff123456.toInt() }
                 runOnMainSync { manager.finish() }
@@ -2314,13 +2313,19 @@ class SwipeInstrumentation : Instrumentation() {
                 waitForIdleSync()
             }
             val bounds = Rect()
+            var previous = Rect()
+            var stable = 0
             await("visible native editor ${view.id}") {
                 var visible = false
                 runOnMainSync {
                     view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), true)
-                    visible = view.getGlobalVisibleRect(bounds) && bounds.height() > 0
+                    visible = activity.hasWindowFocus() && view.isShown && view.height > 0 &&
+                        view.getGlobalVisibleRect(bounds) && bounds.height() >= minOf(view.height,
+                            (40 * view.resources.displayMetrics.density).toInt())
                 }
-                visible
+                if (visible && previous == bounds) stable++ else stable = 0
+                previous = Rect(bounds)
+                visible && stable >= 2
             }
             tap(bounds.exactCenterX(), bounds.exactCenterY())
         }
@@ -2444,10 +2449,31 @@ class SwipeInstrumentation : Instrumentation() {
             fun webPassword(): AccessibilityNodeInfo? = uiAutomation.windows.asSequence()
                 .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
                 .mapNotNull { it.root?.let { node -> findPassword(node) } }.firstOrNull()
+            fun stableWebEditorBounds(label: String, find: () -> AccessibilityNodeInfo?): Rect {
+                var previous: Rect? = null
+                var stable = 0
+                val result = Rect()
+                await(label) {
+                    val node = find()
+                    if (node == null || !node.isVisibleToUser) {
+                        stable = 0
+                        return@await false
+                    }
+                    node.getBoundsInScreen(result)
+                    if (result.isEmpty) {
+                        stable = 0
+                        return@await false
+                    }
+                    // Window removal precedes completion of the resize animation. A
+                    // correct physical tap needs refreshed, settled editor bounds.
+                    if (previous == result) stable++ else stable = 0
+                    previous = Rect(result)
+                    stable >= 4
+                }
+                return result
+            }
             fun tapWebPassword() {
-                await("WebView password node") { webPassword() != null }
-                val r = Rect()
-                checkNotNull(webPassword()).getBoundsInScreen(r)
+                val r = stableWebEditorBounds("WebView password node", ::webPassword)
                 tap(r.exactCenterX(), r.exactCenterY())
             }
             // First hide any native IME so the WebView user tap is what opens it.
@@ -2500,9 +2526,7 @@ class SwipeInstrumentation : Instrumentation() {
                 return value.get().removeSurrounding("\"")
             }
             fun submitQuery(query: String) {
-                await("local search input available") { webSearch() != null }
-                val r = Rect()
-                checkNotNull(webSearch()).getBoundsInScreen(r)
+                val r = stableWebEditorBounds("local search input available", ::webSearch)
                 tap(r.exactCenterX(), r.exactCenterY())
                 val kb = waitForKeyboard()
                 val searchLayout = layouts.build(layouts.language("en").layout, kb.width(), kb.height() / 4)

@@ -53,7 +53,7 @@ internal class TestInputPanel(
         isSaveEnabled = false
         isSaveFromParentEnabled = false
         if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        if (Build.VERSION.SDK_INT >= 29) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        if (Build.VERSION.SDK_INT >= 30) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
         hint = activity.getString(if (mode == Mode.NORMAL) R.string.settings_try_two_finger_swiping_here
             else R.string.settings_dummy_password_test)
         setTextColor(chrome.tokens.primaryText)
