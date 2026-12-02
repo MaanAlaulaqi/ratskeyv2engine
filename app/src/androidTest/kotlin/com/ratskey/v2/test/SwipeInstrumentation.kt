@@ -54,7 +54,7 @@ class SwipeInstrumentation : Instrumentation() {
     }
 
     private fun runAdaptiveRankingAudit() {
-        runOnMainSync { AdaptiveRankingAudit.run(targetContext) }
+        runOnMainSync { report.appendLine(AdaptiveRankingAudit.run(targetContext)) }
         report.appendLine("PASS adaptive swipe ranking, verified acceptance, explicit correction, cancellation, disabled/private editors and editor restart isolation")
         report.appendLine("PASS previous swipe recall, atomic correction, stale/failed selection, adaptive disable/reset and private editor isolation")
     }

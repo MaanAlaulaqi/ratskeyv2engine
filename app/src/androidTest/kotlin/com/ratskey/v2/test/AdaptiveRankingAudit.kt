@@ -6,6 +6,8 @@ import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
+import com.ratskey.engine.AdaptiveWordModel
+import com.ratskey.engine.AdaptiveWordRanker
 import com.ratskey.engine.KeyGeometry
 import com.ratskey.engine.KeyboardGeometry
 import com.ratskey.engine.TraceBuilder
@@ -39,7 +41,7 @@ internal object AdaptiveRankingAudit {
         }
     }
 
-    fun run(context: Context) {
+    fun run(context: Context): String {
         val preferences = context.getSharedPreferences("adaptive-ranking-audit", Context.MODE_PRIVATE)
         preferences.edit().clear().commit()
         try {
@@ -82,6 +84,36 @@ internal object AdaptiveRankingAudit {
             SystemClock.sleep(20)
         val raw = cache.ready(language)?.analyze(input)?.candidates ?: error("Dictionary not ready")
         check(raw.size >= 2) { "Adaptive audit requires ambiguous recognition" }
+        // Report matching and ranking costs independently: engine timing uses the real loaded
+        // English lexicon; the ranker exercises a fully populated, maximum-sized model.
+        val now = System.currentTimeMillis()
+        val model = AdaptiveWordModel()
+        fun sampleWord(index: Int): String =
+            "fixture" + (0..3).joinToString("") { place ->
+                ('a'.code + ((index / intArrayOf(1, 26, 676, 17576)[place]) % 26)).toChar().toString()
+            }
+        val vocabulary = (0 until AdaptiveWordModel.MAX_ENTRIES).map(::sampleWord)
+        vocabulary.forEach { model.record("en", it, true, now) }
+        val candidates = vocabulary.take(16).mapIndexed { i, word -> WordCandidate(word, 1_000_000 - i * 1000, i) }
+        val empty = AdaptiveWordModel()
+        fun measure(warmup: Int, samples: Int, block: () -> Unit): String {
+            repeat(warmup) { block() }
+            val values = LongArray(samples) {
+                val start = System.nanoTime()
+                block()
+                System.nanoTime() - start
+            }.sorted()
+            return String.format(java.util.Locale.ROOT, "p50=%.3f ms p95=%.3f ms",
+                values[samples / 2] / 1e6, values[(samples * 95 / 100).coerceAtMost(samples - 1)] / 1e6)
+        }
+        val engineCost = measure(5, 30) { check(cache.ready(language)!!.analyze(input).candidates == raw) }
+        val emptyCost = measure(50, 500) { check(AdaptiveWordRanker.rank(candidates, "en", empty, now) === candidates) }
+        val fullCost = measure(50, 500) { check(AdaptiveWordRanker.rank(candidates, "en", model, now).size == 16) }
+        var next = AdaptiveWordModel.MAX_ENTRIES
+        val recordCost = measure(5, 30) { model.record("en", sampleWord(next++), false, now) }
+        check(model.entries().size == AdaptiveWordModel.MAX_ENTRIES)
+        val benchmark = "MEASURE adaptive engine ($engineCost); 16 candidates empty model ($emptyCost); " +
+            "full 4096-word model ($fullCost); new acceptance at capacity ($recordCost)"
         val feedback = Feedback()
         var visible = emptyList<WordCandidate>()
         var saveOffer: String? = null
@@ -449,5 +481,6 @@ internal object AdaptiveRankingAudit {
             edit?.close()
             cache.close()
         }
+        return benchmark
     }
 }
