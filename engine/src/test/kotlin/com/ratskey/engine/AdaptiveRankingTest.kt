@@ -74,4 +74,26 @@ class AdaptiveRankingTest {
         val clear = listOf(tied[0].copy(score = 1), tied[1])
         assertEquals(clear, AdaptiveWordRanker.rank(clear, "en", model, now))
     }
+    @Test
+    fun equalPositiveScoresRemainStableUntilPreferenceBreaksTie() {
+        val tied = listOf(candidates[0], candidates[1].copy(score = 1000))
+        val model = AdaptiveWordModel()
+        model.record("en", "car", true, now)
+        model.record("en", "cat", true, now)
+        assertSame(tied, AdaptiveWordRanker.rank(tied, "en", model, now))
+        model.record("en", "cat", true, now)
+        assertEquals(listOf("cat", "car"), AdaptiveWordRanker.rank(tied, "en", model, now).map { it.word })
+    }
+
+    @Test
+    fun maximumIntScoresDoNotOverflowOrModifyRawValues() {
+        val high = listOf(
+            WordCandidate("car", Int.MAX_VALUE, 0),
+            WordCandidate("cat", Int.MAX_VALUE - 1, 1),
+        )
+        val model = AdaptiveWordModel()
+        repeat(10) { model.record("en", "cat", true, now) }
+        val ranked = AdaptiveWordRanker.rank(high, "en", model, now)
+        assertEquals(listOf(high[1], high[0]), ranked)
+    }
 }
