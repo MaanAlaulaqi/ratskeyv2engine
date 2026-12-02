@@ -365,4 +365,5 @@
     <string name="field_chip_terminal">"طرفية"</string>
     <string name="field_chip_number">"رقم"</string>
     <string name="field_chip_phone">"هاتف"</string>
+    <string name="theme_save_profile">"حفظ الملف الشخصي"</string>
 </resources>

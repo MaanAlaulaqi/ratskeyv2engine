@@ -366,4 +366,5 @@
     <string name="field_chip_terminal">"Terminal"</string>
     <string name="field_chip_number">"Number"</string>
     <string name="field_chip_phone">"Phone"</string>
+    <string name="theme_save_profile">"Save profile"</string>
 </resources>

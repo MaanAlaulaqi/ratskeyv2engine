@@ -1,6 +1,7 @@
-package com.ratskey.v2.ui
+package com.ratskey.v2.ui.settings.appearance.colors
 
 import com.ratskey.v2.R
+import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
 
 import android.app.AlertDialog
 import android.content.Context
@@ -17,7 +18,8 @@ internal fun pickThemeColor(
     initial: Int,
     opacity: Boolean,
     onColor: (Int) -> Unit,
-) {
+): AlertDialog {
+    val chrome = SettingsChrome(context)
     val d = context.resources.displayMetrics.density
     fun dp(n: Int) = (n * d).roundToInt()
     val hsv = FloatArray(3).also { Color.colorToHSV(initial, it) }
@@ -26,11 +28,14 @@ internal fun pickThemeColor(
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(12))
+            setBackgroundColor(chrome.tokens.dialogSurface)
         }
     val swatch = View(context)
     val exact =
         EditText(context).apply {
             setSingleLine(true)
+            setTextColor(chrome.tokens.primaryText)
+            setHintTextColor(chrome.tokens.mutedText)
             hint = if (opacity) "#AARRGGBB" else "#RRGGBB"
             inputType = android.text.InputType.TYPE_CLASS_TEXT
         }
@@ -110,7 +115,7 @@ internal fun pickThemeColor(
         }
     fun slider(labelRes: Int, max: Int, value: Int, change: (Int) -> Unit) {
         val label = context.getString(labelRes)
-        box.addView(TextView(context).apply { text = label })
+        box.addView(TextView(context).apply { text = label; setTextColor(chrome.tokens.primaryText) })
         box.addView(
             SeekBar(context).apply {
                 contentDescription = label
@@ -155,6 +160,7 @@ internal fun pickThemeColor(
             .setPositiveButton(context.getString(R.string.action_apply), null)
             .create()
     dialog.show()
+    chrome.styleDialog(dialog)
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
         runCatching { Color.parseColor(exact.text.toString().trim()) }
             .onSuccess {
@@ -163,4 +169,5 @@ internal fun pickThemeColor(
             }
             .onFailure { exact.error = context.getString(R.string.color_enter_a_valid_hex_color) }
     }
+    return dialog
 }

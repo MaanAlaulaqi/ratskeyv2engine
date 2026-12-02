@@ -58,6 +58,18 @@ internal object PersonalizationEditorAudit {
             report.appendLine("PASS creating and discarding a custom appearance draft does not alter the library or active profile")
 
             create(saved)
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            val originalHex = ui.controlText("#", prefix = true)
+            ui.setText("#ABCDEF")
+            ui.click("Cancel")
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            check(ui.controlText("#", prefix = true) == originalHex) { "Cancel changed the role draft" }
+            ui.setText("#123456")
+            ui.click("Linear", scroll = "ScrollView")
+            ui.setProgress("Angle", 137f)
+            ui.screenshot("color-role-sheet")
+            ui.click("Apply")
+            assertUnchanged()
             val keyId = if (active.appearance.candidateFont.id == "courier-prime") "amiri" else "courier-prime"
             val candidateId = if (keyId == "courier-prime") "amiri" else "courier-prime"
             ui.click("Fonts", scroll = "HorizontalScrollView")
@@ -111,9 +123,13 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("density")
             assertUnchanged()
             ui.click("Save", scroll = "ScrollView")
+            ui.click("Save profile")
             ui.await("saved profile returns to library") { ui.visibleName("+ Create custom profile") }
             val stored = store.profiles().single { it.name == saved }
             val appearance = stored.appearance
+            check(stored.deck == 0xff123456.toInt())
+            check(stored.deckFill.mode == com.ratskey.v2.data.FillMode.LINEAR && stored.deckFill.angle == 137)
+            report.appendLine("PASS role color sheet cancellation, exact hex, gradient mode and angle apply only to the draft")
             check(appearance.keyFont.id == keyId) { "Key font not saved: ${appearance.keyFont}" }
             check(appearance.candidateFont.id == candidateId) { "Candidate font not saved: ${appearance.candidateFont}" }
             check(appearance.languageFonts["ar"]?.keyFont?.id == "amiri")
@@ -178,16 +194,20 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("random-preview")
             // Compare visible preview controls before and after undoing a subsequent roll.
             ui.click("Colors", scroll = "HorizontalScrollView")
-            val previewColor = ui.controlText("Base color", prefix = true)
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            val previewColor = ui.controlText("#", prefix = true)
+            ui.click("Cancel")
             ui.click("Randomize", scroll = "HorizontalScrollView")
             reroll(3)
             ui.click("Undo", scroll = "ScrollView")
             ui.requireControl("Previous preview restored")
             ui.requireControl("Undo") { !it.isEnabled }
             ui.click("Colors", scroll = "HorizontalScrollView")
-            check(ui.controlText("Base color", prefix = true) == previewColor) {
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            check(ui.controlText("#", prefix = true) == previewColor) {
                 "Undo did not restore the previous preview color"
             }
+            ui.click("Cancel")
             assertUnchanged()
             ui.click("Cancel", scroll = "ScrollView")
             ui.click("Discard")
@@ -226,7 +246,8 @@ internal object PersonalizationEditorAudit {
                 SymbolDensity.COMFORTABLE
             }
             assertUnchanged()
-            ui.click("Save & activate", scroll = "ScrollView")
+            ui.click("Save", scroll = "ScrollView")
+            ui.click("Save & activate")
             ui.await("activated profile in library") { ui.visibleName("+ Create custom profile") }
             val activatedProfile = store.profiles().single { it.name == activated }
             check(activatedProfile == store.active())
@@ -280,10 +301,13 @@ internal object PersonalizationEditorAudit {
             ui.requireControl("Lock keys") { it.isChecked }
             ui.requireControl("Lock density") { it.isChecked }
 
-            // The entire editor, including the transactional footer, must remain reachable.
+            // The entire editor, including both transactional outcomes, must remain reachable.
             ui.requireControl("Save as new") { it.isEnabled }
             ui.requireControl("Save") { it.isEnabled }
+            ui.click("Save", scroll = "ScrollView")
+            ui.requireControl("Save profile") { it.isEnabled }
             ui.requireControl("Save & activate") { it.isEnabled }
+            ui.click("Cancel")
             ui.requireControl("Cancel") { it.isEnabled }
             ui.screenshot("compact-save-footer")
             check(store.active() == active && store.profiles() == before)
