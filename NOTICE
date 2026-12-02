@@ -4,3 +4,5 @@ The bundled fonts, datasets and other third-party materials retain their respect
 Emoji search includes Unicode CLDR 49 annotation data; see app/src/main/assets/emoji/CLDR-LICENSE.txt.
 
 Hungarian dictionary adapted from Hermit Dave FrequencyWords (CC BY-SA 4.0); see app/src/main/assets/dictionaries/NOTICE-hu.txt and LICENSE-hu-CC-BY-SA-4.0.txt.
+
+Settings UI includes Plus Jakarta Sans (SIL OFL 1.1); see app/src/main/assets/fonts/settings/OFL.txt.

@@ -37,11 +37,11 @@ internal class TestInputPanel(
     init {
         card.addView(header, LinearLayout.LayoutParams(-1, -2))
         card.addView(contents, LinearLayout.LayoutParams(-1, -2))
-        contents.setPaddingRelative(chrome.dp(8), 0, chrome.dp(8), chrome.dp(8))
+        contents.setPaddingRelative(chrome.dp(8), chrome.gap, chrome.dp(8), chrome.dp(8))
         contents.addView(chrome.row().apply {
             addView(normalButton, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(passwordButton, LinearLayout.LayoutParams(0, -2, 1f))
-        })
+            addView(passwordButton, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = chrome.gap })
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = chrome.gap })
         contents.addView(normalEditor, LinearLayout.LayoutParams(-1, -2))
         contents.addView(passwordEditor, LinearLayout.LayoutParams(-1, -2))
         render()

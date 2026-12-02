@@ -33,7 +33,9 @@ open class FieldConfigurationPage : Activity() {
     private data class Toggle(val key: String, val default: Boolean, val view: Switch, val compatibleOnly: Boolean)
 
     override fun onCreate(state: Bundle?) {
+        SettingsChrome.applyActivityTheme(this)
         super.onCreate(state)
+        SettingsChrome.applySystemBars(this)
         selected = state?.getString("field")?.let { value ->
             FormattingContext.entries.firstOrNull { it.name == value }
         } ?: FormattingContext.NORMAL
@@ -72,6 +74,7 @@ open class FieldConfigurationPage : Activity() {
         }
         setContentView(root)
         renderField()
+        chrome.styleTree(root)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -127,19 +130,19 @@ open class FieldConfigurationPage : Activity() {
         }), 14f, muted = true))
         if (selected == FormattingContext.RAW) {
             val card = chrome.card(body)
-            addToggle(card, TypingPreferences.RAW_LITERAL_KEY, getString(R.string.field_strict_literal_input), false)
-            chrome.addRow(card, chrome.text(getString(R.string.field_strict_literal_note), 13f, muted = true))
+            addToggle(card, TypingPreferences.RAW_LITERAL_KEY, getString(R.string.field_strict_literal_input), false,
+                R.string.field_strict_literal_note)
         }
         if (selected.allowsFormatting) {
             val card = chrome.card(body, getString(R.string.field_automatic_formatting))
             FormattingOption.entries.forEach { option ->
-                addToggle(card, option.key(selected), formattingLabel(option), option.default(selected),
+                addToggle(card, option.key(selected), formattingLabel(option), option.default(selected), formattingHelp(option),
                     compatibleOnly = selected == FormattingContext.RAW)
             }
         }
         val gestures = chrome.card(body, getString(R.string.field_gestures))
         FieldGesture.entries.filter { it.available(selected) }.forEach { gesture ->
-            addToggle(gestures, gesture.key(selected), gestureLabel(gesture), gesture.default(selected),
+            addToggle(gestures, gesture.key(selected), gestureLabel(gesture), gesture.default(selected), gestureHelp(gesture),
                 compatibleOnly = selected == FormattingContext.RAW && gesture != FieldGesture.PUNCTUATION)
         }
         body.addView(chrome.button(getString(R.string.action_reset_defaults)) {
@@ -151,7 +154,22 @@ open class FieldConfigurationPage : Activity() {
         syncToggles()
     }
 
-    private fun addToggle(card: LinearLayout, key: String, label: String, default: Boolean,
+    private fun formattingHelp(option: FormattingOption) = when (option) {
+        FormattingOption.CORRECTION -> R.string.field_help_correction
+        FormattingOption.CAPITALIZATION -> R.string.field_help_capitalization
+        FormattingOption.SWIPE_SPACE -> R.string.field_help_swipe_space
+        FormattingOption.PUNCTUATION_SPACE -> R.string.field_help_punctuation_space
+        FormattingOption.DOUBLE_SPACE -> R.string.field_help_double_space
+    }
+
+    private fun gestureHelp(gesture: FieldGesture) = when (gesture) {
+        FieldGesture.PUNCTUATION -> R.string.field_help_punctuation
+        FieldGesture.WORD_DELETE -> R.string.field_help_word_delete
+        FieldGesture.TRACKPAD -> R.string.field_help_trackpad
+        FieldGesture.DOMAIN_PICKER -> R.string.field_help_domain
+    }
+
+    private fun addToggle(card: LinearLayout, key: String, label: String, default: Boolean, help: Int,
                           compatibleOnly: Boolean = false) {
         val toggle = chrome.toggle(label, prefs.getBoolean(key, default)) { enabled ->
             if (!syncing) {
@@ -160,7 +178,15 @@ open class FieldConfigurationPage : Activity() {
             }
         }
         toggles.add(Toggle(key, default, toggle, compatibleOnly))
-        chrome.addRow(card, toggle)
+        val subtitle = getString(help)
+        toggle.contentDescription = "$label. $subtitle"
+        chrome.addRow(card, chrome.column().apply {
+            addView(toggle, LinearLayout.LayoutParams(-1, -2))
+            addView(chrome.text(subtitle, 12f, muted = true).apply {
+                setPaddingRelative(chrome.dp(14), 0, chrome.dp(14), chrome.dp(9))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(-1, -2))
+        })
     }
 
     private fun syncToggles() {

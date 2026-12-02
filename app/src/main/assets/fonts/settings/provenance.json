@@ -1,0 +1,9 @@
+{
+  "family": "Plus Jakarta Sans",
+  "purpose": "settings UI only",
+  "license": "OFL-1.1",
+  "source": "https://github.com/google/fonts/tree/8cd7d0de/ofl/plusjakartasans",
+  "font": "PlusJakartaSans[wght].ttf",
+  "sha256": "89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8",
+  "license_sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99"
+}

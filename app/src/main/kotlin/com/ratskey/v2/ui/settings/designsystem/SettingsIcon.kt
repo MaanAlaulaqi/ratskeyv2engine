@@ -9,7 +9,7 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 
 /** Tiny monochrome glyphs for settings navigation. Physical IME symbols are unrelated. */
-internal enum class SettingsIcon { BACK, GLOBE, TYPING, FIELD, PALETTE, FEEDBACK, SYSTEM, CHEVRON, CHECK, CLOSE }
+internal enum class SettingsIcon { BACK, GLOBE, TYPING, FIELD, PALETTE, FEEDBACK, SYSTEM, CHEVRON, CHECK, CLOSE, ABOUT, SUN, MOON }
 
 internal class SettingsGlyph(private val kind: SettingsIcon, private val tint: Int, private val size: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -67,6 +67,23 @@ internal class SettingsGlyph(private val kind: SettingsIcon, private val tint: I
                 rect(8f,3f,16f,21f); line(4f,7f,2f,10f,4f,14f,2f,17f)
                 line(20f,7f,22f,10f,20f,14f,22f,17f); line(11f,18f,13f,18f)
             }
+            SettingsIcon.ABOUT -> {
+                circle(12f,12f,9f); circle(12f,7.5f,.4f); line(12f,11f,12f,17f)
+            }
+            SettingsIcon.SUN -> {
+                circle(12f,12f,4.5f)
+                line(12f,2f,12f,4f); line(12f,20f,12f,22f)
+                line(2f,12f,4f,12f); line(20f,12f,22f,12f)
+                line(5f,5f,6.5f,6.5f); line(17.5f,17.5f,19f,19f)
+                line(5f,19f,6.5f,17.5f); line(17.5f,6.5f,19f,5f)
+            }
+            SettingsIcon.MOON -> canvas.drawPath(Path().apply {
+                moveTo(20.5f,15f)
+                cubicTo(18f,23f,5f,23f,3.5f,13f)
+                cubicTo(2.6f,7f,7f,3f,12f,3.2f)
+                cubicTo(7f,10f,13f,18f,20.5f,15f)
+                close()
+            }, paint)
             SettingsIcon.SYSTEM -> {
                 circle(12f,12f,4f); circle(12f,12f,8f)
                 line(12f,1f,12f,4f); line(12f,20f,12f,23f); line(1f,12f,4f,12f); line(20f,12f,23f,12f)

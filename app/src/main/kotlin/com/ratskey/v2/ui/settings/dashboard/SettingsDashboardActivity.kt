@@ -3,9 +3,12 @@ package com.ratskey.v2.ui.settings.dashboard
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
-import android.widget.ImageView
+import android.widget.ImageButton
+import android.widget.PopupWindow
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.ratskey.v2.R
@@ -24,11 +27,15 @@ open class SettingsDashboardActivity : Activity() {
     private lateinit var chrome: SettingsChrome
     private lateinit var statusCard: LinearLayout
     private lateinit var testPanel: TestInputPanel
+    private var modeMenu: PopupWindow? = null
+    private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
     private var shownStatus: KeyboardSetupState? = null
     private val status by lazy { KeyboardSetupStatus(this, ::renderStatus) }
 
     override fun onCreate(state: Bundle?) {
+        SettingsChrome.applyActivityTheme(this)
         super.onCreate(state)
+        SettingsChrome.applySystemBars(this)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         chrome = SettingsChrome(this)
         val root = chrome.column().apply {
@@ -41,8 +48,19 @@ open class SettingsDashboardActivity : Activity() {
             setBackgroundColor(chrome.tokens.background)
             isFocusableInTouchMode = true
         }
-        panel.addView(chrome.heading(getString(R.string.settings_dashboard_title), 30f))
-        panel.addView(chrome.text(getString(R.string.settings_v2_offline_two_finger_typing), 14f, muted = true))
+        panel.addView(chrome.row().apply {
+            addView(chrome.heading(getString(R.string.settings_dashboard_title), 30f),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ImageButton(this@SettingsDashboardActivity).apply {
+                contentDescription = getString(R.string.settings_mode_switch_label)
+                background = chrome.ripple(chrome.tokens.background)
+                setImageDrawable(SettingsGlyph(
+                    if (chrome.tokens.isDark) SettingsIcon.SUN else SettingsIcon.MOON,
+                    chrome.tokens.highlightText, chrome.dp(24)))
+                setOnClickListener { setMode(if (chrome.tokens.isDark) "light" else "dark") }
+                setOnLongClickListener { showModeMenu(this); true }
+            }, LinearLayout.LayoutParams(chrome.dp(48), chrome.dp(48)))
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = chrome.gap })
         statusCard = chrome.card(panel)
         renderStatus(KeyboardSetupState.DISABLED)
         status.refresh()
@@ -62,6 +80,7 @@ open class SettingsDashboardActivity : Activity() {
         category(SettingsCategoryActivity.Category.APPEARANCE)
         category(SettingsCategoryActivity.Category.FEEDBACK)
         category(SettingsCategoryActivity.Category.SYSTEM)
+        category(SettingsCategoryActivity.Category.ABOUT)
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -75,6 +94,7 @@ open class SettingsDashboardActivity : Activity() {
         testPanel = TestInputPanel(this, chrome, if (compact) panel else root)
         root.applySettingsInsets(chrome, 16, 12, 16, 12, includeIme = true)
         setContentView(root)
+        chrome.styleTree(root)
         root.requestFocus()
     }
 
@@ -82,14 +102,9 @@ open class SettingsDashboardActivity : Activity() {
         if (shownStatus == state) return
         shownStatus = state
         statusCard.removeAllViews()
+        statusCard.visibility = if (state == KeyboardSetupState.ACTIVE) View.GONE else View.VISIBLE
+        if (state == KeyboardSetupState.ACTIVE) return
         statusCard.addView(chrome.row().apply {
-            if (state == KeyboardSetupState.ACTIVE) {
-                setPaddingRelative(chrome.dp(12), 0, 0, 0)
-                addView(ImageView(this@SettingsDashboardActivity).apply {
-                    setImageDrawable(SettingsGlyph(SettingsIcon.CHECK, chrome.tokens.highlightText, chrome.dp(24)))
-                    importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(chrome.dp(24), chrome.dp(24)))
-            }
             addView(chrome.heading(getString(state.titleRes)).apply {
                 setTextColor(chrome.tokens.highlightText)
             }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -99,6 +114,33 @@ open class SettingsDashboardActivity : Activity() {
             KeyboardSetupState.DISABLED -> chrome.addRow(statusCard, chrome.button(getString(R.string.settings_enable_keyboard)) { status.enable() })
             KeyboardSetupState.ENABLED -> chrome.addRow(statusCard, chrome.button(getString(R.string.keyboard_select)) { status.select() })
             KeyboardSetupState.ACTIVE -> Unit // System & privacy retains both platform actions.
+        }
+    }
+
+    private fun setMode(mode: String) {
+        modeMenu?.dismiss()
+        if (prefs.getString(SettingsTokens.DARK_MODE, "dark") == mode) return
+        prefs.edit().putString(SettingsTokens.DARK_MODE, mode).apply()
+        recreate()
+    }
+
+    private fun showModeMenu(anchor: View) {
+        modeMenu?.dismiss()
+        val current = prefs.getString(SettingsTokens.DARK_MODE, "dark")
+        val menu = chrome.column().apply {
+            setPadding(chrome.gap, chrome.gap, chrome.gap, chrome.gap)
+            listOf("light" to R.string.settings_mode_light, "dark" to R.string.settings_mode_dark,
+                "system" to R.string.settings_mode_system).forEachIndexed { index, (mode, label) ->
+                addView(chrome.button(getString(label), selected = current == mode) { setMode(mode) },
+                    LinearLayout.LayoutParams(-1, -2).apply { if (index > 0) topMargin = chrome.gap })
+            }
+        }
+        modeMenu = PopupWindow(menu, chrome.dp(208), -2, true).apply {
+            setBackgroundDrawable(chrome.surface(chrome.tokens.dialogSurface, stroke = chrome.tokens.border))
+            elevation = chrome.dp(4).toFloat()
+            isOutsideTouchable = true
+            setOnDismissListener { modeMenu = null }
+            showAsDropDown(anchor, 0, chrome.gap, Gravity.END)
         }
     }
 
@@ -115,6 +157,7 @@ open class SettingsDashboardActivity : Activity() {
     }
 
     override fun onPause() {
+        modeMenu?.dismiss()
         status.pause()
         super.onPause()
     }

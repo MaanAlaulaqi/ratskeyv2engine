@@ -22,7 +22,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
     val chrome = SettingsTokens.forContext(context)
     fun surface(color: Int) = GradientDrawable().apply {
         setColor(color)
-        cornerRadius = dp(SettingsTokens.CARD_RADIUS).toFloat()
+        cornerRadius = SettingsTokens.CARD_RADIUS * density
     }
     var draft = KeyboardTypography.read(prefs)
     val content =
@@ -37,6 +37,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
             background = ThemeSurface(theme.deck, theme.deckFill, dp(10).toFloat())
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
+    SettingsChrome.preserveTypeface(sample)
     val candidate =
         TextView(context).apply {
             text = context.getString(R.string.typography_hello_world_help)

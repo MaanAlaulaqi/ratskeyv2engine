@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.ratskey.v2.R
+import com.ratskey.v2.ui.settings.about.AboutSettingsPage
 import com.ratskey.v2.ui.settings.appearance.AppearanceSettingsPage
 import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
 import com.ratskey.v2.ui.settings.designsystem.SettingsIcon
@@ -24,6 +25,7 @@ class SettingsCategoryActivity : Activity() {
         APPEARANCE(R.string.appearance_title, R.string.settings_category_appearance_note, SettingsIcon.PALETTE),
         FEEDBACK(R.string.settings_category_feedback, R.string.settings_category_feedback_note, SettingsIcon.FEEDBACK),
         SYSTEM(R.string.settings_category_system, R.string.settings_category_system_note, SettingsIcon.SYSTEM),
+        ABOUT(R.string.settings_about_title, R.string.settings_about_note, SettingsIcon.ABOUT),
     }
 
     companion object {
@@ -34,9 +36,12 @@ class SettingsCategoryActivity : Activity() {
 
     private lateinit var page: SettingsPage
     private lateinit var chrome: SettingsChrome
+    private lateinit var scroll: ScrollView
 
     override fun onCreate(state: Bundle?) {
+        SettingsChrome.applyActivityTheme(this)
         super.onCreate(state)
+        SettingsChrome.applySystemBars(this)
         val category = Category.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_CATEGORY) }
             ?: run { finish(); return }
         chrome = SettingsChrome(this)
@@ -46,20 +51,30 @@ class SettingsCategoryActivity : Activity() {
         }
         root.addView(chrome.appBar(getString(category.titleRes), getString(R.string.action_back)) { finish() })
         val body = chrome.column()
-        root.addView(ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
             isFillViewport = true
             addView(body)
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         page = when (category) {
             Category.LANGUAGE -> LanguageSettingsPage(this, chrome, body)
             Category.TYPING -> TypingSettingsPage(this, chrome, body)
             Category.APPEARANCE -> AppearanceSettingsPage(this, chrome, body)
             Category.FEEDBACK -> FeedbackSettingsPage(this, chrome, body)
             Category.SYSTEM -> SystemSettingsPage(this, chrome, body)
+            Category.ABOUT -> AboutSettingsPage(this, chrome, body)
         }
         page.render()
         root.applySettingsInsets(chrome, 16, 8, 16, 16)
         setContentView(root)
+        chrome.styleTree(root)
+        // Accent changes recreate native settings chrome; keep the user's scroll location.
+        state?.getInt("settings_scroll_y")?.let { y -> scroll.post { scroll.scrollTo(0, y) } }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::scroll.isInitialized) outState.putInt("settings_scroll_y", scroll.scrollY)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
