@@ -1843,24 +1843,29 @@ class SwipeInstrumentation : Instrumentation() {
         fun nodes() = uiAutomation.windows.asSequence().mapNotNull { it.root }.flatMap { allNodes(it) }
         fun click(label: String) {
             await("settings action $label") {
-                nodes().firstOrNull { it.isClickable && it.text?.toString()?.equals(label, true) == true }
+                nodes().firstOrNull { it.isClickable && (it.text?.toString()?.equals(label, true) == true ||
+                    it.contentDescription?.toString() == label) }
                     ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
         }
-        fun accordion(title: String) {
-            await("accordion $title") {
-                nodes().firstOrNull { it.isClickable && it.contentDescription?.toString() == title }
-                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        fun selectField(title: String) {
+            await("field selector $title") {
+                val chip = nodes().firstOrNull { it.isClickable && it.isVisibleToUser && it.contentDescription?.toString() == title }
+                if (chip != null) chip.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                else {
+                    nodes().firstOrNull { it.className?.toString()?.endsWith("HorizontalScrollView") == true && it.isScrollable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                    false
+                }
             }
-            // Let the expanded/collapsed descendants settle before the next accessibility action.
             SystemClock.sleep(150)
         }
         fun openWebSettings() {
             openSettingsPage(activity, FieldConfigurationActivity::class.java, "Per text field type configuration")
             await("dedicated field settings page") {
-                nodes().any { it.text?.toString() == "Back to keyboard settings" }
+                nodes().any { it.contentDescription?.toString() == "Back to keyboard settings" }
             }
-            accordion("Web address fields")
+            selectField("Web address fields")
             await("web settings shown") {
                 nodes().any { it.text?.toString() == "Space after swiped words" }
             }
@@ -1891,11 +1896,10 @@ class SwipeInstrumentation : Instrumentation() {
             toggle("Space after swiped words", true)
             screenshot("web-formatting")
             check(prefs.getBoolean("web_swipe_space", false)) // immediate, before leaving page
-            accordion("Web address fields")
-            await("web settings collapsed") {
+            selectField("Password fields")
+            await("web formatting hidden on password page") {
                 nodes().none { it.isCheckable && it.text?.toString() == "Space after swiped words" }
             }
-            accordion("Password fields")
             await("password has independent punctuation switch but no formatting switches") {
                 nodes().any { it.isCheckable && it.text?.toString() == "Period punctuation gesture" } &&
                     nodes().none { it.isCheckable && it.text?.toString() == "Correct typed words" }
@@ -1903,8 +1907,7 @@ class SwipeInstrumentation : Instrumentation() {
             toggle("Period punctuation gesture", false)
             check(!prefs.getBoolean("password_punctuation_gesture", true))
             toggle("Period punctuation gesture", true)
-            accordion("Password fields")
-            accordion("Terminal / unclassified fields")
+            selectField("Terminal / unclassified fields")
             toggle("Strict literal input", true)
             check(prefs.getBoolean(com.ratskey.v2.ime.TypingPreferences.RAW_LITERAL_KEY, false))
             await("strict mode disables terminal formatting") {
@@ -1915,7 +1918,7 @@ class SwipeInstrumentation : Instrumentation() {
             await("compatible terminal formatting restored") {
                 nodes().any { it.isCheckable && it.text?.toString() == "Correct typed words" && it.isEnabled }
             }
-            report.appendLine("PASS dedicated accordion settings page; immediate web/password/terminal controls and strict mode gating")
+            report.appendLine("PASS dedicated single-field selector settings page; immediate web/password/terminal controls and strict mode gating")
             click("Back to keyboard settings")
             check(prefs.getBoolean("web_swipe_space", false))
             check(!prefs.getBoolean("email_swipe_space", false))

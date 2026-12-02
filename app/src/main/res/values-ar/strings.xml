@@ -67,7 +67,7 @@
     <string name="emoji_category_travel">"سفر"</string>
     <string name="field_automatic_formatting">"التنسيق التلقائي"</string>
     <string name="field_back_to_keyboard_settings">"العودة إلى إعدادات لوحة المفاتيح"</string>
-    <string name="field_immediate_changes_note">"تُطبّق التغييرات فورًا. وسّع نوع الحقل لتحديد التنسيق والإيماءات."</string>
+    <string name="field_immediate_changes_note">"تُطبّق التغييرات فورًا. اختر نوع الحقل لضبط التنسيق والإيماءات."</string>
     <string name="field_normal_note">"حدد التنسيق التلقائي والإيماءات للنص العادي."</string>
     <string name="field_web_note">"حدد تنسيق البحث والعناوين في المتصفح. تُلحق نهايات المواقع دون مسافة إضافية."</string>
     <string name="field_email_note">"حدد التنسيق لحقول عناوين البريد الإلكتروني فقط."</string>
@@ -358,4 +358,11 @@
     <string name="settings_test_password">"كلمة المرور"</string>
     <string name="settings_test_expanded">"موسّع"</string>
     <string name="settings_test_collapsed">"مطوي"</string>
+    <string name="field_chip_normal">"عادي"</string>
+    <string name="field_chip_web">"ويب"</string>
+    <string name="field_chip_email">"بريد"</string>
+    <string name="field_chip_password">"كلمة مرور"</string>
+    <string name="field_chip_terminal">"طرفية"</string>
+    <string name="field_chip_number">"رقم"</string>
+    <string name="field_chip_phone">"هاتف"</string>
 </resources>
