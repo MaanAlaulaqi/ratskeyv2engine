@@ -99,6 +99,11 @@ class SetupActivity : Activity() {
                 getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             }
         )
+        setup.addView(preferenceSwitch(
+            KeyboardDisplayBar.SYSTEM_CONTROLS_KEY,
+            "Keyboard switching and hide toolbar page",
+            true,
+        ))
         val input = section("Language & layout")
         languageButton = button("") { chooseLanguage() }
         layoutButton = button("") { chooseLayout() }

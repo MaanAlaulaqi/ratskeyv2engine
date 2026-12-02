@@ -24,6 +24,10 @@ import com.ratskey.v2.data.FontRepository
 /** Independent idle tools and a flat, ranked candidate strip. Reuses cells on each recognition. */
 internal class KeyboardDisplayBar(context: Context) :
     LinearLayout(context) {
+    companion object {
+        const val SYSTEM_CONTROLS_KEY = "show_system_controls_page"
+    }
+
     data class Item(
         val label: String,
         val action: () -> Unit,

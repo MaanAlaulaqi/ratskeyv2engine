@@ -35,6 +35,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var adaptiveRankingAuditOnly = false
     private var dictionarySaveAuditOnly = false
     private var rawEditorAuditOnly = false
+    private var nativeImeAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -52,6 +53,7 @@ class SwipeInstrumentation : Instrumentation() {
         adaptiveRankingAuditOnly = arguments?.getString("adaptiveRankingAuditOnly") == "true"
         dictionarySaveAuditOnly = arguments?.getString("dictionarySaveAuditOnly") == "true"
         rawEditorAuditOnly = arguments?.getString("rawEditorAuditOnly") == "true"
+        nativeImeAuditOnly = arguments?.getString("nativeImeAuditOnly") == "true"
         start()
     }
 
@@ -68,6 +70,14 @@ class SwipeInstrumentation : Instrumentation() {
 
     override fun onStart() {
         try {
+            if (nativeImeAuditOnly) {
+                val info = uiAutomation.serviceInfo
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                uiAutomation.serviceInfo = info
+                runNativeImeAudit()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             runOnMainSync { RawEditorAudit.run(targetContext) }
             report.appendLine("PASS raw/classless editor direct literal commits and control keys without composing, reads, prediction or duplicate fallback")
             if (rawEditorAuditOnly) {
@@ -2224,6 +2234,170 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS typography dialog adjusts and saves key text size")
         } finally {
             original.write(prefs)
+        }
+    }
+
+    /** Live Android visibility/chooser behavior, not a claim about OEM navigation icon presence. */
+    private fun runNativeImeAudit() {
+        val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
+        val key = com.ratskey.v2.ui.KeyboardDisplayBar.SYSTEM_CONTROLS_KEY
+        val old = prefs.all[key] as? Boolean
+        prefs.edit().putBoolean(key, true).commit()
+        val activity = startActivitySync(Intent(targetContext, SetupActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SetupActivity
+        val normal = activity.findViewById<EditText>(android.R.id.input)
+        val password = activity.findViewById<EditText>(android.R.id.edit)
+        var webView: android.webkit.WebView? = null
+        fun tapEditor(view: android.view.View) {
+            val bounds = Rect()
+            runOnMainSync { check(view.getGlobalVisibleRect(bounds)) }
+            tap(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        fun imeVisible(): Boolean = uiAutomation.windows.any { window ->
+            window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                window.root?.let(::findKeyboard) != null
+        }
+        fun systemControl(label: String) {
+            await("system control $label reachable") { findToolbarItem(label) != null }
+            val control = checkNotNull(findToolbarItem(label))
+            val bounds = Rect()
+            control.getBoundsInScreen(bounds)
+            tap(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        fun hide() {
+            systemControl("Hide keyboard")
+            await("Android hides IME after requestHideSelf") { !imeVisible() }
+        }
+        fun pickerVisible(): Boolean = uiAutomation.windows.any { window ->
+            val root = window.root ?: return@any false
+            root.packageName?.toString() != targetContext.packageName &&
+                (root.findAccessibilityNodeInfosByText("Change keyboard").isNotEmpty() ||
+                    root.findAccessibilityNodeInfosByText("Select input method").isNotEmpty() ||
+                    root.findAccessibilityNodeInfosByText("RatsKey V2 Engine").isNotEmpty())
+        }
+        fun back() {
+            val time = SystemClock.uptimeMillis()
+            uiAutomation.injectInputEvent(android.view.KeyEvent(time, time,
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BACK, 0), true)
+            uiAutomation.injectInputEvent(android.view.KeyEvent(time, SystemClock.uptimeMillis(),
+                android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK, 0), true)
+        }
+        try {
+            SystemClock.sleep(500)
+            tapEditor(normal)
+            waitForKeyboard()
+            await("switch/hide toolbar page") {
+                findToolbarItem("Hide keyboard") != null && findCandidate("Select keyboard") != null
+            }
+            screenshot("native-ime-controls")
+            report.appendLine("PASS user tap opens real native text IME; optional system controls reachable")
+            systemControl("Select keyboard")
+            await("platform input-method picker") { pickerVisible() }
+            screenshot("native-ime-platform-picker")
+            back()
+            await("platform input-method picker dismissed") { !pickerVisible() }
+            report.appendLine("PASS toolbar select action opens Android's own input-method picker")
+            if (!imeVisible()) tapEditor(normal)
+            waitForKeyboard()
+            hide()
+            tapEditor(normal)
+            waitForKeyboard()
+            report.appendLine("PASS toolbar hide action hides native IME; tapping native editor restores it")
+
+            // Disable while on the last page, then check the existing settings page is retained.
+            await("system page before disabling") { findToolbarItem("Hide keyboard") != null }
+            prefs.edit().putBoolean(key, false).commit()
+            await("system page removed") {
+                findCandidate("Hide keyboard") == null && findCandidate("Settings") != null
+            }
+            prefs.edit().putBoolean(key, true).commit()
+            await("system page restored") { findToolbarItem("Hide keyboard") != null }
+            report.appendLine("PASS system controls page can be disabled without removing original settings page")
+
+            val board = waitForKeyboard()
+            val layouts = LayoutRepository(targetContext)
+            val layout = layouts.build(layouts.language("en").layout, board.width(), board.height() / 4)
+            val unknown = "zzqxxnative"
+            unknown.forEach { char ->
+                val geometry = layout.keys.first { it.spec.code == char.code }.geometry
+                tap(board.left + geometry.x + geometry.width / 2f,
+                    board.top + geometry.y + geometry.height / 2f)
+            }
+            await("unknown-word candidate overrides system controls page") {
+                text(normal).lowercase() == unknown && findCandidate("+ ${text(normal)}") != null &&
+                    toolbarNode() == null && findCandidate("Hide keyboard") == null
+            }
+            runOnMainSync { normal.setText("") }
+            await("system controls page restored after candidates") { findToolbarItem("Hide keyboard") != null }
+            report.appendLine("PASS candidates retain priority over system controls and restore the idle page")
+
+            tapEditor(password)
+            waitForKeyboard()
+            await("password system controls") { findToolbarItem("Hide keyboard") != null }
+            check(findCandidate("Copy") == null)
+            hide()
+            tapEditor(password)
+            waitForKeyboard()
+            report.appendLine("PASS password editor can hide and restore IME without exposing copy or prediction")
+
+            // Local HTML fixture only; no external website, account or network request.
+            val loaded = java.util.concurrent.atomic.AtomicBoolean(false)
+            runOnMainSync {
+                webView = android.webkit.WebView(activity).apply {
+                    settings.javaScriptEnabled = false
+                    webViewClient = object : android.webkit.WebViewClient() {
+                        override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                            loaded.set(true)
+                        }
+                    }
+                    activity.addContentView(this, android.widget.FrameLayout.LayoutParams(-1, -1))
+                    loadDataWithBaseURL(null, "<!doctype html><html><head>" +
+                        "<meta name='viewport' content='width=device-width, initial-scale=1'>" +
+                        "</head><body><label for='secret'>Dummy web password</label>" +
+                        "<input id='secret' aria-label='Dummy web password' type='password' " +
+                        "style='display:block;font-size:22px;width:80%;height:50px'></body></html>",
+                        "text/html", "utf-8", null)
+                }
+            }
+            await("local WebView loaded") { loaded.get() }
+            fun findPassword(node: AccessibilityNodeInfo, insideWeb: Boolean = false): AccessibilityNodeInfo? {
+                val web = insideWeb || node.className?.toString() == "android.webkit.WebView"
+                if (web && node.isPassword && node.className?.toString() == "android.widget.EditText") return node
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { findPassword(it, web)?.let { found -> return found } }
+                }
+                return null
+            }
+            fun webPassword(): AccessibilityNodeInfo? = uiAutomation.windows.asSequence()
+                .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                .mapNotNull { it.root?.let { node -> findPassword(node) } }.firstOrNull()
+            fun tapWebPassword() {
+                await("WebView password node") { webPassword() != null }
+                val r = Rect()
+                checkNotNull(webPassword()).getBoundsInScreen(r)
+                tap(r.exactCenterX(), r.exactCenterY())
+            }
+            // First hide any native IME so the WebView user tap is what opens it.
+            if (imeVisible()) hide()
+            tapWebPassword()
+            waitForKeyboard()
+            await("WebView password system controls") { findToolbarItem("Hide keyboard") != null }
+            hide()
+            tapWebPassword()
+            waitForKeyboard()
+            check(findCandidate("Copy") == null)
+            report.appendLine("PASS local WebView password user tap opens IME and hide/re-tap restores it")
+        } finally {
+            runOnMainSync {
+                webView?.let {
+                    (it.parent as? android.view.ViewGroup)?.removeView(it)
+                    it.destroy()
+                }
+                activity.finish()
+            }
+            val restore = prefs.edit()
+            if (old == null) restore.remove(key) else restore.putBoolean(key, old)
+            restore.commit()
         }
     }
 

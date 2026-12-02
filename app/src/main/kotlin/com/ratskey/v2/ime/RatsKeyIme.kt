@@ -6,6 +6,7 @@ import android.inputmethodservice.InputMethodService
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -67,6 +68,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     keyboard.invalidate()
                 }
             }
+            if (key == KeyboardDisplayBar.SYSTEM_CONTROLS_KEY && ::displayBar.isInitialized)
+                displayBar.post { renderStrip() }
             if (KeyboardTypography.isPreference(key) && ::keyboard.isInitialized) {
                 keyboard.post {
                     refreshTypography()
@@ -252,6 +255,19 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
         renderLayout()
         renderStrip()
+        refreshNavigationInsets()
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        refreshNavigationInsets()
+    }
+
+    private fun refreshNavigationInsets() {
+        if (android.os.Build.VERSION.SDK_INT < 30 || !::root.isInitialized) return
+        val panel = root
+        panel.requestApplyInsets()
+        panel.post { if (panel === root && panel.isAttachedToWindow) fitNavigationBar(panel) }
     }
 
     override fun onFinishInput() {
@@ -751,6 +767,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                         startActivity(Intent(this@RatsKeyIme, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }),
                 ),
+                if (prefs.getBoolean(KeyboardDisplayBar.SYSTEM_CONTROLS_KEY, true)) listOf(
+                    KeyboardDisplayBar.Item("Select keyboard", {
+                        getSystemService(InputMethodManager::class.java).showInputMethodPicker()
+                    }),
+                    KeyboardDisplayBar.Item("Hide keyboard", { requestHideSelf(0) }),
+                ) else emptyList(),
             ))
             return
         }
