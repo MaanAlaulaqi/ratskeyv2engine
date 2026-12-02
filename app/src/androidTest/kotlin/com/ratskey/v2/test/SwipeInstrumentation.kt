@@ -56,6 +56,7 @@ class SwipeInstrumentation : Instrumentation() {
     private fun runAdaptiveRankingAudit() {
         runOnMainSync { AdaptiveRankingAudit.run(targetContext) }
         report.appendLine("PASS adaptive swipe ranking, verified acceptance, explicit correction, cancellation, disabled/private editors and editor restart isolation")
+        report.appendLine("PASS previous swipe recall, atomic correction, stale/failed selection, adaptive disable/reset and private editor isolation")
     }
 
     private fun runDictionarySaveAudit() {
@@ -421,6 +422,15 @@ class SwipeInstrumentation : Instrumentation() {
             tap(a.first, a.second)
             await("automatic spacing after a gesture word") { text(normal) == "$chosen a" }
             report.appendLine("PASS gesture word spacing")
+            if (alternative != null && chosen.length > 1) {
+                runOnMainSync { normal.setSelection(1) }
+                await("return to committed swipe restores alternatives") { findCandidate(expected) != null }
+                await("recalled word replacement") {
+                    findCandidate(expected)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+                await("recalled word replacement preserves next word") { text(normal) == "$expected a" }
+                report.appendLine("PASS previous swipe alternatives restored in live editor and replace only the recalled word")
+            }
             focus(activity, password)
             val passwordKeyboard = waitForKeyboard()
             val pwLayout =

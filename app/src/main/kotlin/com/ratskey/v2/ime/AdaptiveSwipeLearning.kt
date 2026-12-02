@@ -44,5 +44,11 @@ internal class AdaptiveSwipeLearning(private val preferences: AdaptiveWordPrefer
             preferences?.recordIfCurrent(language, word, prior.explicit, prior.revision)
     }
 
+    /** A historical correction is a new explicit signal, never another acceptance of the old word. */
+    fun correct(language: String, word: String, expectedRevision: Long) {
+        if (enabled && expectedRevision == revision)
+            preferences?.recordIfCurrent(language, word, true, expectedRevision)
+    }
+
     fun cancel() { awaiting = null }
 }

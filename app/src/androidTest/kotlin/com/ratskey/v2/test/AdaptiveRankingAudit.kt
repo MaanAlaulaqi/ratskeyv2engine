@@ -18,6 +18,9 @@ import com.ratskey.v2.ime.TypingSession
 import com.ratskey.v2.ime.DictionaryWordOffer
 import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.layout.LayoutRepository
+import com.ratskey.v2.layout.KeySpec
+import com.ratskey.v2.layout.PositionedKey
+import com.ratskey.v2.ui.KeyTap
 import com.ratskey.v2.ui.TouchBatch
 
 /** Real engine, detached editor and an injected feedback spy; no persistent user data touched. */
@@ -248,6 +251,193 @@ internal object AdaptiveRankingAudit {
             connection.setComposingText("unexpected", 1)
             space()
             check(feedback.records.isEmpty()) { "Externally changed word generated feedback" }
+
+            // Real ambiguous gesture, chosen alternative, committed word, unrelated following word.
+            reset()
+            swipe()
+            val recalledWord = visible[1].word
+            session.choose(visible[1])
+            edit!!.flushChanges()
+            space()
+            check(visible.isEmpty()) { "Space unexpectedly recalled its preceding swipe" }
+            swipe()
+            space()
+            val original = edit!!.text
+            val trailing = original.substring(recalledWord.length)
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            check(visible == raw.reversed()) { "Moving cursor into committed swipe did not restore alternatives" }
+            val revision = session.candidateRevision
+            val replacement = visible.first { it.word != recalledWord }
+            session.choose(replacement, revision)
+            edit!!.flushChanges()
+            check(edit!!.text == replacement.word + trailing) { "Recall altered surrounding text" }
+            check(feedback.records.last() == Triple("en", replacement.word, true))
+            val learnedCount = feedback.records.size
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            check(visible.contains(replacement))
+            session.choose(replacement, revision) // stale chip
+            check(edit!!.text == replacement.word + trailing && feedback.records.size == learnedCount)
+            val another = visible.first { it.word != replacement.word }
+            session.choose(another)
+            edit!!.flushChanges()
+            check(edit!!.text == another.word + trailing && feedback.records.size == learnedCount) {
+                "Repeated correction should not repeatedly reinforce the same occurrence"
+            }
+
+            // Raw order and original alternatives restored even with learning disabled.
+            reset()
+            session.updateAdaptiveRankingEnabled(false)
+            swipe()
+            space()
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            check(visible == raw)
+            session.choose(visible.first { it.word != raw.first().word })
+            edit!!.flushChanges()
+            check(feedback.records.isEmpty())
+
+            reset()
+            swipe()
+            space()
+            val committed = edit!!.text
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            check(visible.isNotEmpty())
+            feedback.resetRevision++
+            session.updateTypingPreferences(TypingPreferences(adaptiveResetRevision = feedback.resetRevision))
+            check(visible.isEmpty())
+            connection.setSelection(committed.length, committed.length)
+            edit!!.flushChanges()
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            check(visible.isEmpty()) { "Reset retained old evaluations" }
+
+            reset(info(options = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING))
+            swipe()
+            space()
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            check(visible.isEmpty() && feedback.records.isEmpty()) { "Private editor retained evaluation history" }
+
+            // Trackpad restores only after settling, and only after collapsed selection.
+            reset()
+            swipe()
+            space()
+            check(session.beginTrackpad())
+            check(session.edgeTrackpad(-2, 0))
+            edit!!.flushChanges()
+            check(visible.isEmpty())
+            session.endTrackpad()
+            check(visible.isNotEmpty()) { "Trackpad settling did not recall the prior word" }
+            check(session.beginTrackpad())
+            session.selectTrackpad(true)
+            session.edgeTrackpad(-1, 0)
+            edit!!.flushChanges()
+            session.endTrackpad()
+            check(visible.isEmpty()) { "Noncollapsed trackpad selection recalled a word" }
+
+            // A raw cursor key at the field boundary has no acknowledgement; later text
+            // mutation must not misinterpret the next normal selection callback as navigation.
+            reset()
+            swipe()
+            space()
+            connection.setSelection(0, 0)
+            edit!!.flushChanges()
+            check(visible.isNotEmpty())
+            val nav = PositionedKey(KeySpec("", listOf(-111), 1.0, 0.0, emptySet(), false),
+                geometry.key('a')!!)
+            session.batch(TouchBatch(listOf(KeyTap(nav, false, null)), emptyList(), false))
+            edit!!.flushChanges()
+            check(visible.isEmpty())
+            session.punctuation(' ')
+            edit!!.flushChanges()
+            check(visible.isEmpty()) { "Ordinary commit after boundary cursor key recalled an evaluation" }
+
+            // Known UTF-16 insertion before a recorded occurrence shifts its absolute span;
+            // inserting letter text into the interior invalidates that occurrence.
+            reset()
+            swipe()
+            space()
+            val rememberedWord = edit!!.text.trim()
+            connection.setSelection(0, 0)
+            edit!!.flushChanges()
+            check(session.insertSymbol("🐈 "))
+            edit!!.flushChanges()
+            connection.setSelection(4, 4)
+            edit!!.flushChanges()
+            check(visible.isNotEmpty() && visible.any { it.word == rememberedWord })
+            session.explicitText("x")
+            space()
+            connection.setSelection(4, 4)
+            edit!!.flushChanges()
+            check(visible.isEmpty()) { "Edited word still offered stale alternatives" }
+
+            // Editor rejection preserves the original word and surrounding content.
+            var rejectCommit = false
+            reset(wrap = { inputConnection ->
+                object : InputConnectionWrapper(inputConnection, false) {
+                    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                        if (rejectCommit) false else super.commitText(text, newCursorPosition)
+                }
+            })
+            swipe()
+            space()
+            val beforeRejection = edit!!.text
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            check(visible.isNotEmpty())
+            val beforeFeedback = feedback.records.size
+            rejectCommit = true
+            session.choose(visible.first { it.word != beforeRejection.trim() })
+            edit!!.flushChanges()
+            check(edit!!.text == beforeRejection && feedback.records.size == beforeFeedback)
+
+            // Reject selecting the proposed replacement range; no mutation or feedback.
+            var rejectRange = false
+            reset(wrap = { inputConnection ->
+                object : InputConnectionWrapper(inputConnection, false) {
+                    override fun setSelection(start: Int, end: Int): Boolean =
+                        if (rejectRange && start != end) false else super.setSelection(start, end)
+                }
+            })
+            swipe()
+            space()
+            val beforeRangeRejection = edit!!.text
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            val countBeforeRangeRejection = feedback.records.size
+            rejectRange = true
+            session.choose(visible.first { it.word != beforeRangeRejection.trim() })
+            edit!!.flushChanges()
+            check(edit!!.text == beforeRangeRejection && feedback.records.size == countBeforeRangeRejection)
+
+            // A failed commit plus rejected cursor restoration must invalidate the entire ledger.
+            var rejectReplacement = false
+            reset(wrap = { inputConnection ->
+                object : InputConnectionWrapper(inputConnection, false) {
+                    override fun setSelection(start: Int, end: Int): Boolean =
+                        if (rejectReplacement && start == end) false else super.setSelection(start, end)
+                    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                        if (rejectReplacement) false else super.commitText(text, newCursorPosition)
+                }
+            })
+            swipe()
+            space()
+            swipe()
+            space()
+            val beforeRestoreRejection = edit!!.text
+            connection.setSelection(1, 1)
+            edit!!.flushChanges()
+            rejectReplacement = true
+            val firstWord = beforeRestoreRejection.substringBefore(' ')
+            session.choose(visible.first { it.word != firstWord })
+            edit!!.flushChanges()
+            rejectReplacement = false
+            connection.setSelection(firstWord.length + 2, firstWord.length + 2)
+            edit!!.flushChanges()
+            check(edit!!.text == beforeRestoreRejection && visible.isEmpty())
 
             reset()
             swipe()

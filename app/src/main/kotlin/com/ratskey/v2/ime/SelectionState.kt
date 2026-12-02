@@ -9,6 +9,8 @@ internal class SelectionState {
     private val recent = ArrayDeque<Pair<Int, Int>>()
     private var unknownUpdate = false
 
+    val cursorStart get() = start
+
     val cursorEnd
         get() = end
 

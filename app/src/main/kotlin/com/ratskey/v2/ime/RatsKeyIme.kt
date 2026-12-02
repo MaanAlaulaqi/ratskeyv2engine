@@ -109,6 +109,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private var pickerHeight = 0
     private var editorPolicy = EditorPolicy(true, false, false, false, false)
     private var candidateState = emptyList<WordCandidate>()
+    private var displayedCandidateRevision = 0L
     private var typedToSave: DictionaryWordOffer? = null
 
     override fun onCreate() {
@@ -598,7 +599,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
-        if (candidateState == words && typedToSave == typedWord) return
+        val revision = if (::session.isInitialized) session.candidateRevision else 0L
+        if (candidateState == words && typedToSave == typedWord && displayedCandidateRevision == revision) return
+        displayedCandidateRevision = revision
         candidateState = words
         typedToSave = typedWord
         if (::displayBar.isInitialized) renderStrip()
@@ -690,8 +693,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     add(KeyboardDisplayBar.Item("+ ${offer.word}", { session.saveTypedWord(offer) },
                         description = "Add ${offer.word} to personal dictionary"))
                 }
+                val revision = displayedCandidateRevision
                 candidateState.forEach { candidate ->
-                    add(KeyboardDisplayBar.Item(candidate.word, { session.choose(candidate) }))
+                    add(KeyboardDisplayBar.Item(candidate.word, { session.choose(candidate, revision) }))
                 }
             }
         } else if (normalDictionaryField() && recognitionCache.ready(language) == null) {
