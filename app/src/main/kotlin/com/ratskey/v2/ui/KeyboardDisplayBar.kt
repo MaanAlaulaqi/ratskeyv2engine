@@ -151,6 +151,7 @@ internal class KeyboardDisplayBar(context: Context) :
         tools.visibility = if (mode == Mode.TOOLS) View.VISIBLE else View.GONE
         searchPrefix.visibility = if (mode == Mode.SEARCH) View.VISIBLE else View.GONE
         scroll.visibility = if (mode == Mode.TOOLS) View.GONE else View.VISIBLE
+        val firstCandidate = items.indexOfFirst { !it.label.startsWith("+ ") }
         for ((index, item) in items.withIndex()) {
             val pinned = mode == Mode.SEARCH && index < 2
             val parent = if (pinned) searchPrefix else if (mode == Mode.TOOLS) tools else suggestions
@@ -178,7 +179,8 @@ internal class KeyboardDisplayBar(context: Context) :
                 params.weight = weight
                 cell.layoutParams = params
             }
-            val primary = mode == Mode.CANDIDATES && index == 0 && !item.label.startsWith("+ ")
+            val primary = mode == Mode.CANDIDATES && index == firstCandidate
+            val saveWord = mode == Mode.CANDIDATES && item.label.startsWith("+ ")
             cell.ellipsize = if (mode == Mode.SEARCH && index == 1) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
             cell.text = item.label
             cell.contentDescription = item.description ?: item.label
@@ -191,12 +193,12 @@ internal class KeyboardDisplayBar(context: Context) :
                     mode == Mode.SEARCH && index == 0 -> 24f
                     else -> typography.toolbarSp.toFloat()
                 }
-            val bold = primary || item.sectionHeading
+            val bold = primary || saveWord || item.sectionHeading
             cell.typeface = if (fonts.containsArabic(item.label)) {
                 if (bold) arabicEmphasisFont else arabicFont
             } else if (bold) emphasisFont else normalFont
             cell.setTextColor(when {
-                primary -> readableAccent(palette)
+                primary || saveWord -> readableAccent(palette)
                 item.sectionHeading -> tokens?.highlightText ?: palette.text
                 !item.enabled && mode == Mode.SEARCH -> tokens?.mutedText ?: palette.text
                 else -> palette.text

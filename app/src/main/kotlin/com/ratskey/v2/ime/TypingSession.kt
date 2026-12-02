@@ -1,9 +1,12 @@
 package com.ratskey.v2.ime
 
 import android.view.KeyEvent
+import android.os.Build
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import com.ratskey.engine.GestureTrace
+import com.ratskey.engine.DictionaryWordKey
 import com.ratskey.engine.KeyboardGeometry
 import com.ratskey.engine.RecognitionResult
 import com.ratskey.engine.WordCandidate
@@ -12,6 +15,9 @@ import com.ratskey.v2.data.AdaptiveWordPreferences
 import com.ratskey.v2.layout.Language
 import com.ratskey.v2.ui.KeyTap
 import com.ratskey.v2.ui.TouchBatch
+
+/** The serial binds a rendered + chip to one exact editor word occurrence. */
+data class DictionaryWordOffer(val word: String, val serial: Long)
 
 /**
  * Owns one editor's composing state. Input and recognition execute in order on the input thread,
@@ -24,9 +30,11 @@ class TypingSession(
     adaptivePreferences: AdaptiveWordPreferences? = null,
 ) {
     interface Observer {
-        fun candidates(words: List<WordCandidate>, typedWord: String?)
+        fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?)
 
         fun autoCapitalize(enabled: Boolean)
+
+        fun dictionarySaveResult(result: DictionarySaveResult) {}
     }
 
     private val selection = SelectionState()
@@ -38,6 +46,8 @@ class TypingSession(
             accepted
         }
     private var composing = ""
+    private var manualComposition = false
+    private var compositionAccepted = false
     private var explicitAlternate = false
     private var compositionNeedsRestore = false
     private var reportedComposition = false
@@ -56,10 +66,25 @@ class TypingSession(
     private var currentCandidates = emptyList<WordCandidate>()
     private var rawSwipeCandidates = emptyList<WordCandidate>()
 
-    private data class CompletedCorrection(val text: String, val delimiter: String)
+    private data class CompletedCorrection(
+        val text: String,
+        val delimiter: String,
+        val literalWord: String? = null,
+        val cursor: Int = -1,
+    )
 
+    private data class SaveTarget(
+        val offer: DictionaryWordOffer,
+        val languageCode: String,
+        val cursor: Int,
+        val activeComposition: Boolean,
+        val expectedSuffix: String,
+        val delimiter: String,
+    )
     private var completedCorrection: CompletedCorrection? = null
-    private var eligibleToLearn: String? = null
+    private var saveTarget: SaveTarget? = null
+    private var saveSerial = 0L
+    private var pendingDictionarySave: Long? = null
     private var language: Language? = null
     private var geometry: KeyboardGeometry? = null
     private var policy = EditorPolicy(true, false, false, false, false)
@@ -136,6 +161,17 @@ class TypingSession(
                 !selection.canResume(info.initialSelStart, info.initialSelEnd)
         )
             return false
+        if (policy.learning != next.learning) {
+            // Never carry a private composing word or its traces into a newly learning editor,
+            // or retain a public save target when the same editor becomes private.
+            if (composing.isNotEmpty()) connection()?.finishComposingText()
+            clearLocal()
+            selection.finishComposition()
+            policy = next
+            refreshFormatting()
+            editorOptions = info.imeOptions
+            return true
+        }
         if (composing.isNotEmpty()) {
             val editor = connection() ?: return false
             if (editor.getTextBeforeCursor(composing.length, 0)?.toString() != composing)
@@ -145,10 +181,13 @@ class TypingSession(
             selection.restoreComposition(cursor, composing.length)
             compositionNeedsRestore = true
         }
-        val learningChanged = policy.learning != next.learning
         policy = next
         refreshFormatting()
-        if (learningChanged) clearCandidates() else refreshSwipeRanking()
+        refreshSwipeRanking()
+        if (saveTarget != null) {
+            saveTarget = null
+            refreshDictionaryOffer(force = true)
+        }
         editorOptions = info.imeOptions
         return true
     }
@@ -196,6 +235,8 @@ class TypingSession(
     private fun clearLocal() {
         adaptive.cancel()
         composing = ""
+        manualComposition = false
+        compositionAccepted = false
         explicitAlternate = false
         compositionNeedsRestore = false
         reportedComposition = false
@@ -205,12 +246,53 @@ class TypingSession(
         clearCandidates()
     }
 
-    private fun clearCandidates() {
+    private fun clearCandidates(notify: Boolean = true) {
         currentCandidates = emptyList()
         rawSwipeCandidates = emptyList()
+        completedCorrectionsReset()
+        if (notify) observer.candidates(emptyList(), null)
+    }
+
+    private fun completedCorrectionsReset() {
         completedCorrection = null
-        eligibleToLearn = null
-        observer.candidates(emptyList(), null)
+        saveTarget = null
+        pendingDictionarySave = null
+    }
+
+    private val dictionarySaveEligible: Boolean
+        get() = identity != null && policy.learning && !policy.literal && !policy.address
+
+    /** Call when a dictionary becomes ready or manual text changes; no gesture scan is needed. */
+    fun refreshDictionaryOffer(force: Boolean = false) {
+        val old = saveTarget
+        val lang = language
+        val engine = lang?.let(cache::ready)
+        val active = manualComposition && compositionAccepted && !swipeComplete && composing.isNotEmpty()
+        val correction = completedCorrection
+        val word = if (active) composing else correction?.literalWord
+        val cursor = if (active) selection.cursorEnd else correction?.cursor ?: -1
+        val delimiter = if (active) "" else correction?.delimiter.orEmpty()
+        val expected = if (active) composing else correction?.text.orEmpty() + delimiter
+        saveTarget =
+            if (dictionarySaveEligible && pendingDictionarySave == null && lang != null &&
+                engine != null && word != null && DictionaryWordKey.isSwipeable(word, lang.rules.mapping) &&
+                !engine.containsWord(word) && cursor >= expected.length &&
+                selection.canResume(cursor, cursor)
+            ) {
+                val existing = old?.takeIf {
+                    it.offer.word == word && it.languageCode == lang.code &&
+                        it.cursor == cursor && it.activeComposition == active &&
+                        it.expectedSuffix == expected && it.delimiter == delimiter
+                }
+                existing ?: SaveTarget(DictionaryWordOffer(word, ++saveSerial), lang.code,
+                    cursor, active, expected, delimiter)
+            } else null
+        if (force || old != saveTarget) observer.candidates(currentCandidates, saveTarget?.offer)
+    }
+
+    private fun manualCandidatesChanged() {
+        clearCandidates(notify = false)
+        refreshDictionaryOffer(force = true)
     }
 
     private inline fun recognize(
@@ -233,7 +315,9 @@ class TypingSession(
                     val revision = adaptive.revision
                     val choices = adaptive.rank(lang, raw, adaptiveEligible)
                     if (choices.isNotEmpty()) {
+                        completedCorrectionsReset()
                         composing = choices.first().word
+                        manualComposition = false
                         val composed = composeText(composing)
                         adaptive.start(lang, composing, composed && adaptiveEligible, revision)
                         swipeComplete = true
@@ -277,8 +361,8 @@ class TypingSession(
                 prepareNextWord()
                 val geo = geometry
                 val lang = language
-                if (geo != null && lang != null && value.all { Character.isLetter(it) }) {
-                    value.forEachIndexed { i, char ->
+                if (letterOrMarkText(value)) {
+                    if (geo != null && lang != null) value.forEachIndexed { i, char ->
                         WordRecognitionEngine.typedTrace(
                                 android.os.SystemClock.uptimeMillis() + i,
                                 geo,
@@ -288,8 +372,9 @@ class TypingSession(
                             ?.let { traces.add(it) }
                     }
                     composing += value
+                    manualComposition = true
                     composeText(composing)
-                    clearCandidates()
+                    manualCandidatesChanged()
                 } else {
                     finishWord()
                     commitText(value)
@@ -333,17 +418,23 @@ class TypingSession(
             insert(value, null)
             return
         }
-        if (
-            value.all {
-                Character.isLetter(it) ||
-                    Character.getType(it) == Character.NON_SPACING_MARK.toInt()
-            }
-        ) {
+        if (letterOrMarkText(value)) {
             // Keep deliberately selected marks attached to their base letter and do not silently
             // autocorrect an explicitly selected accent away when a delimiter is typed.
             if (value.length == 1) insert(value, null) else explicitText(value)
             explicitAlternate = true
         } else explicitText(value)
+    }
+
+    private fun letterOrMarkText(value: String): Boolean {
+        if (value.isEmpty()) return false
+        var index = 0
+        while (index < value.length) {
+            val code = value.codePointAt(index)
+            if (!Character.isLetter(code) && !DictionaryWordKey.isMark(code)) return false
+            index += Character.charCount(code)
+        }
+        return true
     }
 
     private fun insert(value: String, trace: GestureTrace?) {
@@ -353,13 +444,13 @@ class TypingSession(
             return
         }
         val wordPart =
-            value.length == 1 &&
-                (Character.isLetter(value[0]) ||
-                    (composing.isNotEmpty() && value[0] in language?.nonletters.orEmpty()) ||
-                    Character.getType(value[0]) == Character.NON_SPACING_MARK.toInt())
+            value.codePointCount(0, value.length) == 1 &&
+                (letterOrMarkText(value) ||
+                    (value.length == 1 && composing.isNotEmpty() && value[0] in language?.nonletters.orEmpty()))
         if (wordPart) {
             prepareNextWord()
             composing += value
+            manualComposition = true
             if (trace != null) traces.add(trace)
             else if (value.length == 1 && Character.isLetter(value[0])) {
                 val geo = geometry
@@ -374,10 +465,11 @@ class TypingSession(
                         ?.let(traces::add)
             }
             composeText(composing)
-            clearCandidates()
+            manualCandidatesChanged()
         } else {
             // Explicit spaces satisfy pending automatic spacing without duplication.
             val typed = composing
+            val manual = manualComposition && !swipeComplete && compositionAccepted
             val geo = geometry
             val input = traces.toList()
             if (
@@ -392,6 +484,7 @@ class TypingSession(
                     val choices = result?.candidates.orEmpty()
                     if (
                         formatting.correctTypedWords &&
+                            language?.rules?.mapping?.let { DictionaryWordKey.isSwipeable(typed, it) } == true &&
                             !explicitAlternate &&
                             // French source lexicon tokenizes elisions separately; never
                             // replace a manually entered contraction with an unrelated word.
@@ -407,19 +500,21 @@ class TypingSession(
                         composeText(composing)
                     }
                     val committed = composing
-                    finishWord()
-                    commitDelimiter(value)
+                    val accepted = compositionAccepted
+                    val finished = finishWord()
+                    val delimiterCommitted = commitDelimiter(value)
                     currentCandidates = choices
-                    completedCorrection = CompletedCorrection(committed, value)
-                    eligibleToLearn =
-                        typed.takeIf {
-                            policy.learning && result != null && result.wordFound == null
-                        }
-                    observer.candidates(choices, eligibleToLearn)
+                    completedCorrection = CompletedCorrection(committed, value,
+                        typed.takeIf { manual && accepted && finished && delimiterCommitted }, selection.cursorEnd)
+                    refreshDictionaryOffer(force = true)
                 }
             } else {
-                finishWord(acceptSwipe = true)
-                commitDelimiter(value)
+                val finished = finishWord(acceptSwipe = true)
+                val delimiterCommitted = commitDelimiter(value)
+                if (manual && finished && delimiterCommitted) {
+                    completedCorrection = CompletedCorrection(typed, value, typed, selection.cursorEnd)
+                    refreshDictionaryOffer(force = true)
+                }
             }
         }
     }
@@ -432,7 +527,7 @@ class TypingSession(
         }
     }
 
-    private fun finishWord(keepSpace: Boolean = false, acceptSwipe: Boolean = false) {
+    private fun finishWord(keepSpace: Boolean = false, acceptSwipe: Boolean = false): Boolean {
         val editor = connection()
         val word = composing
         val lang = language?.code.orEmpty()
@@ -450,6 +545,8 @@ class TypingSession(
         else adaptive.cancel()
         selection.finishComposition()
         composing = ""
+        manualComposition = false
+        compositionAccepted = false
         explicitAlternate = false
         compositionNeedsRestore = false
         reportedComposition = false
@@ -457,6 +554,7 @@ class TypingSession(
         swipeComplete = false
         if (!keepSpace) pendingSpace = null
         clearCandidates()
+        return finished
     }
 
     private fun verifiedWord(editor: InputConnection, word: String): Boolean =
@@ -465,8 +563,8 @@ class TypingSession(
                 editor.getTextBeforeCursor(word.length, 0)?.toString() == word
         }.getOrDefault(false)
 
-    private fun commitDelimiter(value: String) {
-        val editor = connection() ?: return
+    private fun commitDelimiter(value: String): Boolean {
+        val editor = connection() ?: return false
         val previous = if (formatting.doubleSpacePeriod && value == " ")
             editor.getTextBeforeCursor(2, 0)?.toString().orEmpty()
         else ""
@@ -477,15 +575,17 @@ class TypingSession(
                 previous.first().isLetterOrDigit()
         ) {
             deleteBefore(1)
-            commitText(". ")
+            val accepted = commitText(". ")
             observer.autoCapitalize(formatting.capitalize && language?.capitalization == true)
+            return accepted
         } else {
-            commitText(value)
+            val accepted = commitText(value)
             val sentence = value in listOf(".", "!", "?", "؟")
             if (formatting.spaceAfterPunctuation && (sentence || value in listOf(",", ":", ";", "،", "؛")))
                 pendingSpace = PendingSpace.PUNCTUATION
             if (sentence && formatting.capitalize && language?.capitalization == true)
                 observer.autoCapitalize(true)
+            return accepted
         }
     }
 
@@ -521,12 +621,97 @@ class TypingSession(
         }
     }
 
-    fun saveTypedWord() {
-        run {
-            val word = eligibleToLearn ?: return@run
-            val lang = language ?: return@run
-            if (policy.learning && !policy.literal) cache.save(lang, word)
+    fun saveTypedWord(offer: DictionaryWordOffer) {
+        val target = saveTarget ?: return
+        val lang = language ?: return
+        if (target.offer != offer || target.languageCode != lang.code || !dictionarySaveEligible)
+            return
+        val engine = cache.ready(lang) ?: return
+        if (engine.containsWord(offer.word)) {
+            refreshDictionaryOffer()
+            return
+        }
+        reconcileComposition(replaceCompleted = true)
+        if (saveTarget != target) return
+        val editor = connection() ?: return
+        val editorIdentity = identity
+        if (!selection.canResume(target.cursor, target.cursor) || !verifiedCursor(editor, target.cursor) ||
+            !verifiedWord(editor, target.expectedSuffix)
+        ) {
             clearCandidates()
+            return
+        }
+        val replacement = offer.word + target.delimiter
+        val preserved = if (target.activeComposition) {
+            finishWord()
+        } else if (target.expectedSuffix == replacement) true
+        else replaceVerifiedSuffix(editor, target.cursor, target.expectedSuffix, replacement)
+        if (!preserved || connection() !== editor || identity != editorIdentity ||
+            !dictionarySaveEligible || language?.code != lang.code ||
+            !verifiedCursor(editor, selection.cursorEnd) || !verifiedWord(editor, replacement)
+        ) {
+            clearCandidates()
+            observer.dictionarySaveResult(DictionarySaveResult.FAILED)
+            return
+        }
+        clearCandidates()
+        // Retain a verified literal suffix only while this explicit save is in-flight, permitting
+        // a retry after a failed persistence operation without re-adding or changing the text.
+        completedCorrection = CompletedCorrection(offer.word, target.delimiter, offer.word, selection.cursorEnd)
+        pendingDictionarySave = offer.serial
+        cache.save(lang, offer.word) { result ->
+            if (pendingDictionarySave == offer.serial && identity == editorIdentity &&
+                language?.code == lang.code && dictionarySaveEligible
+            ) {
+                pendingDictionarySave = null
+                if (result == DictionarySaveResult.FAILED) refreshDictionaryOffer(force = true)
+                else clearCandidates()
+                observer.dictionarySaveResult(result)
+            }
+        }
+    }
+
+    /** A matching suffix alone is insufficient: the user may have moved to an identical word. */
+    private fun verifiedCursor(editor: InputConnection, cursor: Int): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val surrounding = editor.getSurroundingText(0, 0, 0)
+            if (surrounding != null && surrounding.offset >= 0) {
+                return@runCatching surrounding.selectionStart == surrounding.selectionEnd &&
+                    surrounding.offset.toLong() + surrounding.selectionEnd == cursor.toLong()
+            }
+        }
+        val extracted = editor.getExtractedText(ExtractedTextRequest().apply {
+            hintMaxChars = 256
+            hintMaxLines = 4
+        }, 0) ?: return@runCatching false
+        extracted.startOffset >= 0 && extracted.selectionStart >= 0 &&
+            extracted.selectionStart == extracted.selectionEnd &&
+            extracted.startOffset.toLong() + extracted.selectionEnd == cursor.toLong()
+    }.getOrDefault(false)
+
+    private fun replaceVerifiedSuffix(
+        editor: InputConnection,
+        cursor: Int,
+        expected: String,
+        replacement: String,
+    ): Boolean {
+        if (cursor < expected.length) return false
+        editor.beginBatchEdit()
+        return try {
+            if (!verifiedCursor(editor, cursor) || !verifiedWord(editor, expected) ||
+                !editor.setComposingRegion(cursor - expected.length, cursor)
+            ) false
+            else {
+                selection.restoreComposition(cursor, expected.length)
+                commitText(replacement).also { accepted ->
+                    if (!accepted) {
+                        editor.finishComposingText()
+                        selection.finishComposition()
+                    }
+                }
+            }
+        } finally {
+            editor.endBatchEdit()
         }
     }
 
@@ -575,8 +760,10 @@ class TypingSession(
             composeText(composing)
             if (removedLetter && traces.isNotEmpty()) traces.removeAt(traces.lastIndex)
             swipeComplete = false
-            clearCandidates()
+            if (manualComposition) manualCandidatesChanged() else clearCandidates()
             if (composing.isEmpty()) {
+                manualComposition = false
+                compositionAccepted = false
                 explicitAlternate = false
                 editor.finishComposingText()
                 selection.finishComposition()
@@ -626,11 +813,14 @@ class TypingSession(
     private fun composeText(value: String): Boolean {
         val accepted = connection()?.setComposingText(value, 1) == true
         if (accepted) selection.replaceText(value.length, true)
+        compositionAccepted = accepted
         return accepted
     }
 
-    private fun commitText(value: String) {
-        if (connection()?.commitText(value, 1) == true) selection.replaceText(value.length, false)
+    private fun commitText(value: String): Boolean {
+        val accepted = connection()?.commitText(value, 1) == true
+        if (accepted) selection.replaceText(value.length, false)
+        return accepted
     }
 
     private fun deleteBefore(length: Int) {

@@ -38,6 +38,10 @@ class WordRecognitionEngine(
         var wordFound: String? = null
     }
 
+    /** Lexical membership is not limited by gesture coverage or candidate scan caps. */
+    fun containsWord(word: String): Boolean =
+        dictionary.containsWord(word) || personalDictionary?.containsWord(word) == true
+
     fun analyze(traces: List<GestureTrace>, forceLower: Boolean = false): RecognitionResult {
         val mutable = traces.toMutableList()
         val session = Session(forceLower)

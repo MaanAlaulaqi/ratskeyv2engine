@@ -2,14 +2,22 @@ package com.ratskey.v2.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.sqlite.SQLiteException
 import android.provider.UserDictionary
 import com.ratskey.engine.RankedLexicon
+import com.ratskey.engine.DictionaryWordKey
 import com.ratskey.engine.WordRecognitionEngine
 import com.ratskey.v2.layout.Language
+import java.util.Locale
 
 /** Called only by the recognition worker. Assets remain offline and immutable. */
-class DictionaryRepository(private val context: Context) {
+class DictionaryRepository(
+    private val context: Context,
+    private val preferences: SharedPreferences =
+        context.getSharedPreferences("personal_dictionary", Context.MODE_PRIVATE),
+    private val useSystemDictionary: Boolean = true,
+) {
     private val cache =
         object : LinkedHashMap<String, RankedLexicon>(4, .75f, true) {
             override fun removeEldestEntry(
@@ -17,8 +25,6 @@ class DictionaryRepository(private val context: Context) {
             ): Boolean = size > 3
         }
     private val personalCache = mutableMapOf<String, RankedLexicon?>()
-    private val preferences =
-        context.getSharedPreferences("personal_dictionary", Context.MODE_PRIVATE)
 
     fun engine(language: Language): WordRecognitionEngine {
         val dictionary =
@@ -26,7 +32,7 @@ class DictionaryRepository(private val context: Context) {
                 context.assets
                     .open("dictionaries/${language.dictionary}")
                     .reader(Charsets.UTF_8)
-                    .use { RankedLexicon.read(it, language.rules.mapping) }
+                    .use { RankedLexicon.read(it, language.rules.mapping, language.rules.locale) }
                     .also { require(it.size > 0) { "Empty dictionary for ${language.code}" } }
             }
         val personal =
@@ -35,7 +41,7 @@ class DictionaryRepository(private val context: Context) {
                 val loaded =
                     personalWords(language)
                         .takeIf { it.isNotEmpty() }
-                        ?.let { RankedLexicon(it, language.rules.mapping) }
+                        ?.let { RankedLexicon(it, language.rules.mapping, language.rules.locale) }
                 personalCache[language.code] = loaded
                 loaded
             }
@@ -46,28 +52,48 @@ class DictionaryRepository(private val context: Context) {
         personalCache.remove(language.code)
     }
 
-    fun saveWord(language: Language, word: String) {
-        if (word.isBlank() || '\n' in word || '\r' in word) return
-        val next = preferences.getStringSet(language.code, emptySet()).orEmpty().toMutableSet()
-        if (!next.add(word)) return
-        preferences.edit().putStringSet(language.code, next).apply()
+    /** Preserve the literal spelling, while treating canonical/case-equivalent entries as one. */
+    fun saveWord(language: Language, word: String): Boolean = synchronized(saveLock) {
+        if (!DictionaryWordKey.isSwipeable(word, language.rules.mapping)) return@synchronized false
+        // Another IME/cache instance may have completed a prior explicit save.
+        refreshPersonal(language)
+        if (engine(language).containsWord(word)) return@synchronized true
+        val previous = preferences.getStringSet(language.code, emptySet()).orEmpty().toSet()
+        val next = previous + word
+        // commit() is on the recognition worker. A failed write is not reported as a save.
+        if (!preferences.edit().putStringSet(language.code, next).commit()) {
+            preferences.edit().putStringSet(language.code, previous).commit()
+            return@synchronized false
+        }
         personalCache.remove(language.code)
-        try {
-            val values =
-                ContentValues().apply {
-                    put(UserDictionary.Words.WORD, word)
-                    put(UserDictionary.Words.FREQUENCY, 1)
-                    put(UserDictionary.Words.LOCALE, language.code)
-                    put(UserDictionary.Words.APP_ID, 0)
-                }
+        if (useSystemDictionary) try {
+            val values = ContentValues().apply {
+                put(UserDictionary.Words.WORD, word)
+                put(UserDictionary.Words.FREQUENCY, 1)
+                put(UserDictionary.Words.LOCALE, language.code)
+                put(UserDictionary.Words.APP_ID, 0)
+            }
             context.contentResolver.insert(UserDictionary.Words.CONTENT_URI, values)
         } catch (_: SecurityException) {} catch (_: IllegalArgumentException) {} catch (
             _: SQLiteException) {}
+        true
     }
 
     private fun personalWords(language: Language): List<String> {
         val words = LinkedHashSet(preferences.getStringSet(language.code, emptySet()).orEmpty())
-        try {
+        // Keep the legacy imported uppercase-name fallback, except for explicitly saved
+        // app-owned words: their provider mirror must not make a language-local save global.
+        val locallyOwned = mutableMapOf<String, Set<String>>()
+        fun ownedByLocale(word: String, locale: String): Boolean {
+            val code = locale.substringBefore('_').substringBefore('-')
+            val caseLocale = Locale.forLanguageTag(code)
+            val keys = locallyOwned.getOrPut(code) {
+                preferences.getStringSet(code, emptySet()).orEmpty()
+                    .map { DictionaryWordKey.normalize(it, caseLocale) }.toSet()
+            }
+            return DictionaryWordKey.normalize(word, caseLocale) in keys
+        }
+        if (useSystemDictionary) try {
             context.contentResolver
                 .query(
                     UserDictionary.Words.CONTENT_URI,
@@ -88,7 +114,7 @@ class DictionaryRepository(private val context: Context) {
                                 (locale == language.code ||
                                     locale.startsWith(language.code + "_") ||
                                     locale.startsWith(language.code + "-") ||
-                                    Character.isUpperCase(word[0]))
+                                    (Character.isUpperCase(word[0]) && !ownedByLocale(word, locale)))
                         )
                             words.add(word)
                     }
@@ -96,5 +122,8 @@ class DictionaryRepository(private val context: Context) {
         } catch (_: SecurityException) {} catch (_: IllegalArgumentException) {} catch (
             _: SQLiteException) {}
         return words.toList()
+    }
+    companion object {
+        private val saveLock = Any()
     }
 }

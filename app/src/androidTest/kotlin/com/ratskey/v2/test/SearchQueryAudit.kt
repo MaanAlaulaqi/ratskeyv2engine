@@ -10,6 +10,7 @@ import com.ratskey.v2.ime.FormattingOptions
 import com.ratskey.v2.ime.RecognitionCache
 import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.ime.TypingSession
+import com.ratskey.v2.ime.DictionaryWordOffer
 import com.ratskey.v2.layout.LayoutRepository
 import android.view.inputmethod.ExtractedTextRequest
 import com.ratskey.v2.ime.SearchQueryConnection
@@ -51,7 +52,7 @@ internal object SearchQueryAudit {
         val geometry = LayoutRepository(context).build(language.alpha, 1080, 140).geometry
         val cache = RecognitionCache(DictionaryRepository(context))
         val observer = object : TypingSession.Observer {
-            override fun candidates(words: List<WordCandidate>, typedWord: String?) = Unit
+            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) = Unit
             override fun autoCapitalize(enabled: Boolean) = Unit
         }
         val hostConnection = SearchQueryConnection(context)

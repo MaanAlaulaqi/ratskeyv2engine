@@ -15,6 +15,7 @@ import com.ratskey.v2.data.DictionaryRepository
 import com.ratskey.v2.ime.RecognitionCache
 import com.ratskey.v2.ime.SearchQueryConnection
 import com.ratskey.v2.ime.TypingSession
+import com.ratskey.v2.ime.DictionaryWordOffer
 import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.ui.TouchBatch
@@ -82,9 +83,9 @@ internal object AdaptiveRankingAudit {
         var visible = emptyList<WordCandidate>()
         var saveOffer: String? = null
         val observer = object : TypingSession.Observer {
-            override fun candidates(words: List<WordCandidate>, typedWord: String?) {
+            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
                 visible = words
-                saveOffer = typedWord
+                saveOffer = typedWord?.word
             }
             override fun autoCapitalize(enabled: Boolean) = Unit
         }

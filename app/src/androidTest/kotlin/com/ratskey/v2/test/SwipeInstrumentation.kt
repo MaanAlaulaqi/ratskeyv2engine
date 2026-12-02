@@ -33,6 +33,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var personalizationAuditOnly = false
     private var personalizationCompactOnly = false
     private var adaptiveRankingAuditOnly = false
+    private var dictionarySaveAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -48,6 +49,7 @@ class SwipeInstrumentation : Instrumentation() {
         personalizationAuditOnly = arguments?.getString("personalizationAuditOnly") == "true"
         personalizationCompactOnly = arguments?.getString("personalizationCompactOnly") == "true"
         adaptiveRankingAuditOnly = arguments?.getString("adaptiveRankingAuditOnly") == "true"
+        dictionarySaveAuditOnly = arguments?.getString("dictionarySaveAuditOnly") == "true"
         start()
     }
 
@@ -56,8 +58,18 @@ class SwipeInstrumentation : Instrumentation() {
         report.appendLine("PASS adaptive swipe ranking, verified acceptance, explicit correction, cancellation, disabled/private editors and editor restart isolation")
     }
 
+    private fun runDictionarySaveAudit() {
+        DictionarySaveAudit.run(this)
+        report.appendLine("PASS exact dictionary membership, live plus, stale token, literal restoration, Unicode, persistence, privacy and retry")
+    }
+
     override fun onStart() {
         try {
+            if (dictionarySaveAuditOnly) {
+                runDictionarySaveAudit()
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             if (adaptiveRankingAuditOnly) {
                 runAdaptiveRankingAudit()
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
@@ -80,6 +92,7 @@ class SwipeInstrumentation : Instrumentation() {
             runOnMainSync { SearchQueryAudit.run(targetContext) }
             report.appendLine("PASS isolated search InputConnection composition, selection, deletion and closure")
             runAdaptiveRankingAudit()
+            runDictionarySaveAudit()
             runOnMainSync { AppearanceProfileAudit.run(targetContext) }
             report.appendLine("PASS personalized appearance JSON, legacy and malformed fallback, profile persistence and global preferences")
             runOnMainSync { FontLibraryAudit.run(targetContext) }

@@ -109,7 +109,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private var pickerHeight = 0
     private var editorPolicy = EditorPolicy(true, false, false, false, false)
     private var candidateState = emptyList<WordCandidate>()
-    private var typedToSave: String? = null
+    private var typedToSave: DictionaryWordOffer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -144,6 +144,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         recognitionCache =
             RecognitionCache(DictionaryRepository(applicationContext)) { code ->
                 android.os.Handler(mainLooper).post {
+                    if (::session.isInitialized && hostSessionLanguageCode == code)
+                        session.refreshDictionaryOffer()
                     if (::keyboard.isInitialized && language.code == code) renderStrip()
                 }
             }
@@ -595,11 +597,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (::keyboard.isInitialized) keyboard.refreshShiftIndicator()
     }
 
-    override fun candidates(words: List<WordCandidate>, typedWord: String?) {
+    override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
         if (candidateState == words && typedToSave == typedWord) return
         candidateState = words
         typedToSave = typedWord
         if (::displayBar.isInitialized) renderStrip()
+    }
+
+    override fun dictionarySaveResult(result: DictionarySaveResult) {
+        val label = when (result) {
+            DictionarySaveResult.SAVED -> "Word added to your dictionary"
+            DictionarySaveResult.SAVED_REFRESH_PENDING -> "Word saved · Dictionary refresh pending"
+            DictionarySaveResult.FAILED -> "Could not add word · Try again"
+        }
+        android.widget.Toast.makeText(this, label, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun chip(label: String, action: () -> Unit): Button =
@@ -675,11 +686,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!editorPolicy.literal && (candidateState.isNotEmpty() || typedToSave != null)) {
             mode = KeyboardDisplayBar.Mode.CANDIDATES
             items = buildList {
+                typedToSave?.let { offer ->
+                    add(KeyboardDisplayBar.Item("+ ${offer.word}", { session.saveTypedWord(offer) },
+                        description = "Add ${offer.word} to personal dictionary"))
+                }
                 candidateState.forEach { candidate ->
                     add(KeyboardDisplayBar.Item(candidate.word, { session.choose(candidate) }))
-                }
-                typedToSave?.let { word ->
-                    add(KeyboardDisplayBar.Item("+ $word", { session.saveTypedWord() }))
                 }
             }
         } else if (normalDictionaryField() && recognitionCache.ready(language) == null) {
@@ -1017,7 +1029,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             })
         queryConnection = connection
         querySession = TypingSession({ queryConnection }, recognitionCache, object : TypingSession.Observer {
-            override fun candidates(words: List<WordCandidate>, typedWord: String?) {
+            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
                 queryCandidates = words
                 renderStrip()
             }
