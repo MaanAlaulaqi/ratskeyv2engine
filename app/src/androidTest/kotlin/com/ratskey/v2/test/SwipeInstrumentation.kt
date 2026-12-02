@@ -221,7 +221,6 @@ class SwipeInstrumentation : Instrumentation() {
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
                 return
             }
-            SettingsAppearanceAudit.run(this, report)
             val themeStore = com.ratskey.v2.data.ThemeStore(targetContext)
             val activeTheme = themeStore.active()
             val testName = "Emulator profile " + SystemClock.uptimeMillis()
@@ -1315,6 +1314,7 @@ class SwipeInstrumentation : Instrumentation() {
             SystemClock.sleep(130)
             report.appendLine("PASS trackpad recontact within 80ms grace period")
             runOnMainSync { activity.finish() }
+            SettingsAppearanceAudit.run(this, report)
             android.util.Log.i("RatsKeyV2Smoke", "$report")
             finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
         } catch (error: Throwable) {

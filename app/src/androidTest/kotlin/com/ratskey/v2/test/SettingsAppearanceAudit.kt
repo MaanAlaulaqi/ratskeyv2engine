@@ -32,7 +32,7 @@ internal object SettingsAppearanceAudit {
             prefs.edit().putString(SettingsTokens.DARK_MODE, "dark")
                 .putBoolean(SettingsTokens.FOLLOW_THEME_ACCENT, false)
                 .remove(SettingsTokens.CUSTOM_ACCENT).commit()
-            instrumentation.startActivitySync(Intent(context, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            instrumentation.startActivitySync(Intent(context, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
             ui.click(label(R.string.settings_mode_switch_label))
             ui.await("light mode persisted") { prefs.getString(SettingsTokens.DARK_MODE, "") == "light" }
             check(!SettingsTokens.forContext(context).isDark)
