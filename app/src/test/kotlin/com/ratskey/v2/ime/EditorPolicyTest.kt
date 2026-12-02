@@ -23,6 +23,7 @@ class EditorPolicyTest {
             assertFalse(policy.suggestions)
             assertTrue(policy.literal)
             assertFalse(policy.learning)
+            assertFalse(policy.symbolHistoryAllowed)
         }
     }
 
@@ -36,6 +37,8 @@ class EditorPolicyTest {
         assertFalse(policy.password)
         assertFalse(policy.literal)
         assertFalse(policy.learning)
+        assertFalse(policy.symbolHistoryAllowed)
+        assertTrue(EditorPolicy.from(InputType.TYPE_CLASS_TEXT, 0).symbolHistoryAllowed)
     }
 
     @Test
@@ -92,6 +95,7 @@ class EditorPolicyTest {
             assertFalse(policy.raw)
             assertFalse(policy.literal)
             assertFalse(policy.learning)
+            assertFalse(policy.symbolHistoryAllowed)
             assertEquals(type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0, policy.suggestions)
             assertTrue(policy.editingGestures)
             val strict = EditorPolicy.from(type, 0, rawLiteralMode = true)

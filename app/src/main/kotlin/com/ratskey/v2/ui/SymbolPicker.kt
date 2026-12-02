@@ -43,6 +43,7 @@ class SymbolPicker(
     private val startSearch: (String) -> Unit,
     private val onSectionChanged: (String) -> Unit = {},
     private val searchQuery: String? = null,
+    private val allowHistory: () -> Boolean = { false },
 ) : LinearLayout(context), AutoCloseable {
     private class TabState(val mode: String) {
         var filter = if (mode == "unicode") "block:Mathematical Operators" else "all"
@@ -105,7 +106,7 @@ class SymbolPicker(
         setOnItemClickListener { _, _, position, _ ->
             val selectedMode = currentMode
             entries.getOrNull(position)?.let { entry ->
-                if (!closed && insert(entry.text)) recents.record(selectedMode, entry)
+                if (!closed && insert(entry.text) && allowHistory()) recents.record(selectedMode, entry)
             }
         }
         setOnItemLongClickListener { _, _, position, _ -> details(position) }

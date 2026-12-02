@@ -134,6 +134,12 @@ internal object FontLibraryAudit {
             "Arabic candidate did not use cached script fallback"
         }
 
+        bar.render(KeyboardDisplayBar.Mode.CANDIDATES, listOf(KeyboardDisplayBar.Item("hello", {})))
+        check(arabicCell.text.isEmpty() && arabicCell.contentDescription == null &&
+            !arabicCell.hasOnClickListeners() && !arabicCell.isClickable) {
+            "Unused candidate cell retained a prior editor label or action"
+        }
+
         // Inspect the real toolbar state transitions, not just a model of them.
         fun visible(v: View, label: String): Boolean {
             if (v.visibility != View.VISIBLE) return false

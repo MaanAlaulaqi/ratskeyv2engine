@@ -36,6 +36,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var dictionarySaveAuditOnly = false
     private var rawEditorAuditOnly = false
     private var nativeImeAuditOnly = false
+    private var symbolHistoryAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -54,6 +55,7 @@ class SwipeInstrumentation : Instrumentation() {
         dictionarySaveAuditOnly = arguments?.getString("dictionarySaveAuditOnly") == "true"
         rawEditorAuditOnly = arguments?.getString("rawEditorAuditOnly") == "true"
         nativeImeAuditOnly = arguments?.getString("nativeImeAuditOnly") == "true"
+        symbolHistoryAuditOnly = arguments?.getString("symbolHistoryAuditOnly") == "true"
         start()
     }
 
@@ -70,6 +72,12 @@ class SwipeInstrumentation : Instrumentation() {
 
     override fun onStart() {
         try {
+            if (symbolHistoryAuditOnly) {
+                SymbolHistoryAudit.run(this)
+                report.appendLine("PASS live symbol history permission across picker privacy changes")
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             if (nativeImeAuditOnly) {
                 val info = uiAutomation.serviceInfo
                 info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
@@ -114,6 +122,8 @@ class SwipeInstrumentation : Instrumentation() {
             report.appendLine("PASS isolated search InputConnection composition, selection, deletion and closure")
             runAdaptiveRankingAudit()
             runDictionarySaveAudit()
+            SymbolHistoryAudit.run(this)
+            report.appendLine("PASS live symbol history permission across picker privacy changes")
             runOnMainSync { AppearanceProfileAudit.run(targetContext) }
             report.appendLine("PASS personalized appearance JSON, legacy and malformed fallback, profile persistence and global preferences")
             runOnMainSync { FontLibraryAudit.run(targetContext) }

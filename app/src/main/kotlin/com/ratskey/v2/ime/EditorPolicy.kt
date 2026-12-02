@@ -14,6 +14,7 @@ data class EditorPolicy(
     val webAddress: Boolean = false,
     val raw: Boolean = false,
     val classless: Boolean = false,
+    val symbolHistoryAllowed: Boolean = false,
 ) {
     val editingGestures: Boolean
         get() = !password && !raw
@@ -70,6 +71,7 @@ data class EditorPolicy(
                 address && variation == InputType.TYPE_TEXT_VARIATION_URI,
                 raw,
                 classless,
+                !password && !classless && imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0,
             )
         }
     }

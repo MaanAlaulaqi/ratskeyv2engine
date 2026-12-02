@@ -268,8 +268,20 @@ internal object AdaptiveRankingAudit {
                 }
             })
             swipe()
+            check(visible.isEmpty()) { "Rejected composition left actionable candidates" }
             space()
             check(feedback.records.isEmpty()) { "Failed composition generated feedback" }
+
+            reset()
+            swipe()
+            val beforeHide = edit!!.text
+            connection.finishComposingText()
+            session.discardHiddenComposition()
+            edit!!.flushChanges()
+            check(visible.isEmpty())
+            session.explicitText("x")
+            edit!!.flushChanges()
+            check(edit!!.text == beforeHide + "x") { "Temporary hide retained a stale composing prefix" }
 
             reset(wrap = { inputConnection ->
                 object : InputConnectionWrapper(inputConnection, false) {

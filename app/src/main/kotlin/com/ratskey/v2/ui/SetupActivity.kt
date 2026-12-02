@@ -65,6 +65,7 @@ class SetupActivity : Activity() {
         testing.addView(
             EditText(this).apply {
                 id = android.R.id.input
+                isSaveEnabled = false
                 hint = "Try two-finger swiping here"
                 setTextColor(chrome.primaryText)
                 setHintTextColor(chrome.mutedText)
@@ -77,6 +78,7 @@ class SetupActivity : Activity() {
         testing.addView(
             EditText(this).apply {
                 id = android.R.id.edit
+                isSaveEnabled = false
                 hint = "Dummy password test"
                 setTextColor(chrome.primaryText)
                 setHintTextColor(chrome.mutedText)

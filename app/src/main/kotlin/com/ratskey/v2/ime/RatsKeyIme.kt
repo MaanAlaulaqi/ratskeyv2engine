@@ -98,6 +98,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             )
                 keyboard.post { applySelection() }
         }
+    private var destroyed = false
     private var layoutOverride = "default"
     private val ui = UiTransitionController()
     private val hostShift = ShiftState()
@@ -169,6 +170,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         recognitionCache =
             RecognitionCache(DictionaryRepository(applicationContext)) { code ->
                 android.os.Handler(mainLooper).post {
+                    if (destroyed) return@post
                     if (::session.isInitialized && hostSessionLanguageCode == code)
                         session.refreshDictionaryOffer()
                     if (::keyboard.isInitialized && language.code == code) renderStrip()
@@ -180,6 +182,13 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun onCreateInputView(): View {
+        cancelDeferredSelection()
+        if (::keyboard.isInitialized) {
+            closePicker(updateHostLanguage = false)
+            dismissPopup()
+            keyboard.resetTouches()
+            if (::displayBar.isInitialized) displayBar.clearRetainedItems()
+        }
         root =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -218,6 +227,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onBindInput() {
         super.onBindInput()
         if (::recognitionCache.isInitialized) recognitionCache.refreshPersonal(language)
+    }
+
+    override fun onUnbindInput() {
+        endHostEditor()
+        super.onUnbindInput()
     }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
@@ -296,12 +310,23 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         panel.post { if (panel === root && panel.isAttachedToWindow) fitNavigationBar(panel) }
     }
 
-    override fun onFinishInput() {
+    private fun cancelDeferredSelection() {
+        if (::keyboard.isInitialized) keyboard.removeCallbacks(selectionAction)
+        selectionScheduled = false
+    }
+
+    private fun endHostEditor() {
+        cancelDeferredSelection()
         closePicker(updateHostLanguage = false)
         ui.endEditor()
+        hostSessionLanguageCode = null
         if (::session.isInitialized) session.end()
         dismissPopup()
         if (::keyboard.isInitialized) keyboard.resetTouches()
+    }
+
+    override fun onFinishInput() {
+        endHostEditor()
         super.onFinishInput()
     }
 
@@ -309,20 +334,22 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         dismissPopup()
         closePicker(updateHostLanguage = false)
         session.endTrackpad()
+        cancelDeferredSelection()
         if (::keyboard.isInitialized) {
-            if (keyboard.isSymbolDragActive) {
-                symbols = 0
-                keyboard.resetTouches()
-            } else if (finishingInput || keyboard.isTrackpadActive) keyboard.resetTouches()
+            if (keyboard.isSymbolDragActive) symbols = 0
+            keyboard.resetTouches()
         }
         super.onFinishInputView(finishingInput)
+        // Android finalizes the composition on temporary hide. Do not reuse a
+        // composing prefix or pending spacing when the same editor reopens.
+        if (!finishingInput) session.discardHiddenComposition()
     }
 
     override fun onDestroy() {
+        destroyed = true
         prefs.unregisterOnSharedPreferenceChangeListener(feedbackListener)
-        dismissPopup()
-        closePicker(updateHostLanguage = false)
-        ui.endEditor()
+        endHostEditor()
+        if (::displayBar.isInitialized) displayBar.clearRetainedItems()
         if (searchUsed) searchPipeline.close()
         if (::recognitionCache.isInitialized) recognitionCache.close()
         super.onDestroy()
@@ -384,7 +411,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     private fun renderLayout() {
-        if (!::keyboard.isInitialized) return
+        if (destroyed || !::keyboard.isInitialized) return
         keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0)
         val (display, alpha) = layouts.names(language, layoutOverride)
         val selected =
@@ -643,6 +670,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             grid.addView(row)
         }
         popup = window
+        window.setOnDismissListener { if (popup === window) popup = null }
         val location = IntArray(2).also(keyboard::getLocationOnScreen)
         val popupWidth = cellWidth * columns + dp(8)
         val x =
@@ -671,7 +699,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         displayedCandidateRevision = revision
         candidateState = words
         typedToSave = typedWord
-        if (::displayBar.isInitialized) renderStrip()
+        if (!destroyed && ::displayBar.isInitialized) renderStrip()
     }
 
     override fun dictionarySaveResult(result: DictionarySaveResult) {
@@ -743,6 +771,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     private fun renderStrip() {
+        if (destroyed) return
         if (!::displayBar.isInitialized) return
         if (searching) {
             renderSearchStrip()
@@ -849,7 +878,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     private fun applySelection() {
-        if (!::keyboard.isInitialized) return
+        if (destroyed || !::keyboard.isInitialized) return
         val next = selection.current()
         if (next.language.code == language.code && next.layout == layoutOverride) return
         if (keyboard.hasActiveInteraction) {
@@ -942,6 +971,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             column.addView(row)
         }
         popup = window
+        window.setOnDismissListener { if (popup === window) popup = null }
         window.showAtLocation(
             keyboard,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
@@ -972,7 +1002,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     private fun settleUi() {
         settleScheduled = false
-        if (!::keyboard.isInitialized) return
+        if (destroyed || !::keyboard.isInitialized) return
         if (keyboard.hasActiveInteraction) {
             settleScheduled = true
             keyboard.postDelayed(settleAction, 16)
@@ -1044,6 +1074,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             { if (ui.canInsertSymbol(epoch)) requestUi(UiEvent.Close) },
             startSearch = { if (ui.canInsertSymbol(epoch) && ui.state.mode is UiMode.Browsing) requestUi(UiEvent.OpenSearch) },
             onSectionChanged = { if (ui.canInsertSymbol(epoch)) ui.request(UiEvent.ChangeSection(SymbolSection.fromMode(it))) },
+            allowHistory = { editorPolicy.symbolHistoryAllowed },
         )
         picker = panel
         root.addView(panel, LinearLayout.LayoutParams(-1, pickerHeight))
@@ -1064,6 +1095,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             startSearch = { if (ui.canInsertSymbol(epoch) && ui.state.mode is UiMode.Filtered) requestUi(UiEvent.OpenSearch) },
             onSectionChanged = { if (ui.canInsertSymbol(epoch)) ui.request(UiEvent.ChangeSection(SymbolSection.fromMode(it))) },
             searchQuery = draft.text,
+            allowHistory = { editorPolicy.symbolHistoryAllowed },
         )
         filteredPicker = panel
         root.addView(panel, LinearLayout.LayoutParams(-1, pickerHeight))
@@ -1196,7 +1228,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 group.entries.take(12).forEach { entry ->
                     add(KeyboardDisplayBar.Item(entry.text, {
                         if (ui.canInsertSymbol(epoch) && ui.state.searchRevision == revision && queryConnection === connection && connection.text == snapshot.text && !editorPolicy.password && !keyboard.hasActiveInteraction) {
-                            if (session.insertSymbol(entry.text))
+                            if (session.insertSymbol(entry.text) && editorPolicy.symbolHistoryAllowed)
                                 recents.record(group.section.mode, entry)
                         }
                     }, description = entry.description, symbolResult = group.section != SymbolSection.EMOTES))

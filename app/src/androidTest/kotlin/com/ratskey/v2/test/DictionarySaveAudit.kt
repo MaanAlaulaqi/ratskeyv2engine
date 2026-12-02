@@ -6,6 +6,8 @@ import android.content.SharedPreferences
 import android.os.SystemClock
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
 import com.ratskey.engine.TraceBuilder
 import com.ratskey.engine.WordCandidate
 import com.ratskey.v2.data.DictionaryRepository
@@ -48,10 +50,15 @@ internal object DictionarySaveAudit {
         val geometry = layout.geometry
         lateinit var session: TypingSession
         var edit: SearchQueryConnection? = null
+        var connection: InputConnection? = null
+        var visible = emptyList<WordCandidate>()
         var offer: DictionaryWordOffer? = null
         val results = java.util.concurrent.CopyOnWriteArrayList<DictionarySaveResult>()
         val observer = object : TypingSession.Observer {
-            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) { offer = typedWord }
+            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
+                visible = words
+                offer = typedWord
+            }
             override fun autoCapitalize(enabled: Boolean) = Unit
             override fun dictionarySaveResult(result: DictionarySaveResult) { results += result }
         }
@@ -65,12 +72,14 @@ internal object DictionarySaveAudit {
             inputType = InputType.TYPE_CLASS_TEXT
             initialSelStart = 0
             initialSelEnd = 0
-        }, lang: com.ratskey.v2.layout.Language = language) {
+        }, lang: com.ratskey.v2.layout.Language = language,
+            wrap: (InputConnection) -> InputConnection = { it }) {
             edit?.close()
             edit = SearchQueryConnection(context, onChanged = { old, new ->
                 session.updateSelection(old.selectionStart, old.selectionEnd, new.selectionStart,
                     new.selectionEnd, new.composingStart, new.composingEnd)
             })
+            connection = wrap(checkNotNull(edit))
             session.begin(info, lang)
             session.setGeometry(if (lang.code == "en") geometry else layouts.build(lang.alpha, 1080, 140).geometry)
             results.clear()
@@ -86,7 +95,7 @@ internal object DictionarySaveAudit {
         }
         try {
             main {
-                session = TypingSession({ edit }, cache, observer)
+                session = TypingSession({ connection }, cache, observer)
                 reset()
                 typed("Qzxq")
                 check(offer == null) { "Offer exposed before the dictionary was ready" }
@@ -150,6 +159,34 @@ internal object DictionarySaveAudit {
             await("Corrected literal did not save") { results.lastOrNull() == DictionarySaveResult.SAVED }
             check(correction.first in persisted.getStringSet("en", emptySet()).orEmpty())
             check(correction.second !in persisted.getStringSet("en", emptySet()).orEmpty())
+
+            // Completed manual correction must not delete already-visible text if commit is rejected.
+            var rejectCommit = false
+            var rejectRegion = false
+            for (rejectComposingRegion in listOf(false, true)) main {
+                rejectCommit = false
+                rejectRegion = false
+                reset(wrap = { base ->
+                    object : InputConnectionWrapper(base, false) {
+                        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                            !rejectCommit && super.commitText(text, newCursorPosition)
+                        override fun setComposingRegion(start: Int, end: Int): Boolean =
+                            !rejectRegion && super.setComposingRegion(start, end)
+                    }
+                })
+                correction.third.forEach { tap ->
+                    session.batch(TouchBatch(listOf(tap), listOfNotNull(tap.trace), false))
+                }
+                session.punctuation(' ')
+                edit!!.flushChanges()
+                val before = edit!!.text
+                check(visible.isNotEmpty()) { "No completed correction candidates" }
+                rejectCommit = !rejectComposingRegion
+                rejectRegion = rejectComposingRegion
+                session.choose(visible.first())
+                edit!!.flushChanges()
+                check(edit!!.text == before) { "Rejected completed correction altered existing text" }
+            }
 
             val accented = "QzxCafe\u0301zz"
             main {

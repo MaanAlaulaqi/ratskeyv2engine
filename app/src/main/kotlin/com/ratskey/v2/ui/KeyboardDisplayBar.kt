@@ -142,11 +142,9 @@ internal class KeyboardDisplayBar(context: Context) :
     fun render(nextMode: Mode, items: List<Item>, preservePosition: Boolean = false) {
         val palette = theme ?: return
         if (mode != nextMode) {
-            if (mode == Mode.SEARCH) {
-                // Recycled views must not retain transient query text or click closures.
-                pool.forEach(::scrubCell)
-                previousLabels = emptyList()
-            }
+            // Recycled views must not retain prior editor text or click closures.
+            pool.forEach(::scrubCell)
+            previousLabels = emptyList()
             tools.removeAllViews()
             suggestions.removeAllViews()
             searchPrefix.removeAllViews()
@@ -230,12 +228,18 @@ internal class KeyboardDisplayBar(context: Context) :
             cell.invalidate()
         }
         for (i in items.size until pool.size) {
-            if (mode == Mode.SEARCH) scrubCell(pool[i])
+            scrubCell(pool[i])
             pool[i].visibility = View.GONE
         }
         val labels = if (mode == Mode.SEARCH) items.drop(2).map { it.label } else items.map { it.label }
         if (!preservePosition && labels != previousLabels) scroll.scrollTo(0, 0)
         previousLabels = labels
+    }
+
+    fun clearRetainedItems() {
+        pool.forEach(::scrubCell)
+        previousLabels = emptyList()
+        toolPages = emptyList()
     }
 
     private fun scrubCell(cell: Cell) {

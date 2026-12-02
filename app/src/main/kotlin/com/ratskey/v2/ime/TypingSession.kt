@@ -288,6 +288,12 @@ class TypingSession(
         clearLocal()
     }
 
+    /** The framework already finalized composition when temporarily hiding the view. */
+    fun discardHiddenComposition() {
+        selection.finishComposition()
+        clearLocal()
+    }
+
     fun setGeometry(value: KeyboardGeometry?) {
         geometry = value
     }
@@ -403,7 +409,12 @@ class TypingSession(
                         composing = choices.first().word
                         manualComposition = false
                         val composed = composeText(composing)
-                        adaptive.start(lang, composing, composed && adaptiveEligible, revision)
+                        if (!composed) {
+                            selection.finishComposition()
+                            clearLocal()
+                            return@run
+                        }
+                        adaptive.start(lang, composing, adaptiveEligible, revision)
                         swipeComplete = true
                         pendingSpace = if (formatting.spaceAfterSwipe) PendingSpace.SWIPE else null
                         traces.clear()
@@ -677,6 +688,7 @@ class TypingSession(
             return accepted
         } else {
             val accepted = commitText(value)
+            if (!accepted) return false
             val sentence = value in listOf(".", "!", "?", "؟")
             if (formatting.spaceAfterPunctuation && (sentence || value in listOf(",", ":", ";", "،", "؛")))
                 pendingSpace = PendingSpace.PUNCTUATION
@@ -712,16 +724,10 @@ class TypingSession(
                 val correction = completedCorrection ?: return@run
                 val previous = correction.text + correction.delimiter
                 // A selection change or an app rewrite invalidates the old range.
-                if (editor.getTextBeforeCursor(previous.length, 0)?.toString() != previous) {
+                if (!selection.canResume(correction.cursor, correction.cursor) ||
+                    !replaceVerifiedSuffix(editor, correction.cursor, previous, candidate.word + correction.delimiter)) {
                     clearCandidates()
                     return@run
-                }
-                editor.beginBatchEdit()
-                try {
-                    deleteBefore(previous.length)
-                    commitText(candidate.word + correction.delimiter)
-                } finally {
-                    editor.endBatchEdit()
                 }
             }
             clearCandidates()

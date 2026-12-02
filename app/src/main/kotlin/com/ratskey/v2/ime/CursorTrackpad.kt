@@ -187,7 +187,7 @@ internal class CursorTrackpad(
         generation++
         selecting = false
         selectionAnchor = null
-        if (Build.VERSION.SDK_INT >= 34) editor?.requestCursorUpdates(0)
+        val previousEditor = editor
         editor = null
         buffer = null
         spatial = null
@@ -195,6 +195,14 @@ internal class CursorTrackpad(
         moved = false
         remainderX = 0f
         remainderY = 0f
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                previousEditor?.requestCursorUpdates(0)
+            } catch (_: RuntimeException) {
+                // Local state must be released even if the old remote editor is gone.
+                android.util.Log.w("RatsKeyTrackpad", "Unable to cancel old cursor updates")
+            }
+        }
     }
 
     @TargetApi(34)
