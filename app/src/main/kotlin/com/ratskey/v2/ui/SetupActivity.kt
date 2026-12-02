@@ -1,6 +1,8 @@
 package com.ratskey.v2.ui
 
 import com.ratskey.v2.R
+import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
+import com.ratskey.v2.ui.settings.designsystem.SettingsTokens
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -31,7 +33,7 @@ class SetupActivity : Activity() {
     private lateinit var layoutButton: Button
     private lateinit var densityButton: Button
     private lateinit var heightButton: Button
-    private val chrome by lazy { NativeUiTokens.from(NativeUiTokens.nearBlackTheme()) }
+    private val chrome by lazy { SettingsTokens.forContext(this) }
     private val selectionListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (KeyboardSelection.isSelectionPreference(key) && ::preview.isInitialized)
@@ -266,7 +268,7 @@ class SetupActivity : Activity() {
             background =
                 android.graphics.drawable.RippleDrawable(
                     ColorStateList.valueOf(chrome.pressedSurface),
-                    surface(chrome.contentSurface, NativeUiTokens.controlCornerDp),
+                    surface(chrome.contentSurface, SettingsTokens.CARD_RADIUS),
                     null,
                 )
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) }
@@ -318,7 +320,7 @@ class SetupActivity : Activity() {
                 val key = TypingPreferences.ADAPTIVE_RESET_REVISION_KEY
                 prefs.edit().putLong(key, prefs.getLong(key, 0L) + 1L).apply()
             }
-            .show()
+            .show().also { SettingsChrome(this, chrome).styleDialog(it) }
     }
 
     private fun heightPreferenceKey() = KeyboardHeightPolicy.preferenceKey(
@@ -347,7 +349,7 @@ class SetupActivity : Activity() {
                 dialog.dismiss()
             }
             .setNegativeButton(getString(R.string.action_cancel), null)
-            .show()
+            .show().also { SettingsChrome(this, chrome).styleDialog(it) }
     }
 
     private fun chooseLanguage() {
@@ -363,7 +365,7 @@ class SetupActivity : Activity() {
                 dialog.dismiss()
             }
             .setNegativeButton(getString(R.string.action_cancel), null)
-            .show()
+            .show().also { SettingsChrome(this, chrome).styleDialog(it) }
     }
 
     private fun chooseLayout() {
@@ -379,7 +381,7 @@ class SetupActivity : Activity() {
                 dialog.dismiss()
             }
             .setNegativeButton(getString(R.string.action_cancel), null)
-            .show()
+            .show().also { SettingsChrome(this, chrome).styleDialog(it) }
     }
 
     private fun refreshSelection() {

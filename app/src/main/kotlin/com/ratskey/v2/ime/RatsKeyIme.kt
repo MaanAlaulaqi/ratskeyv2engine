@@ -23,6 +23,7 @@ import com.ratskey.engine.WordCandidate
 import com.ratskey.v2.data.DictionaryRepository
 import com.ratskey.v2.data.AdaptiveWordStore
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.data.ThemeFill
 import com.ratskey.v2.data.forTypingLanguage
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.Language
@@ -44,6 +45,7 @@ import com.ratskey.v2.ui.KeyboardDisplayBar
 import com.ratskey.v2.ui.KeyboardTypography
 import com.ratskey.v2.ui.KeyboardHeightPolicy
 import com.ratskey.v2.ui.NativeUiTokens
+import com.ratskey.v2.ui.PopupChipMetrics
 import com.ratskey.v2.ui.SetupActivity
 import com.ratskey.v2.ui.SymbolPicker
 import com.ratskey.v2.ui.ThemeSurface
@@ -231,7 +233,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         keyboard = GestureKeyboardView(uiContext, layouts, this)
         displayBar = KeyboardDisplayBar(uiContext)
-        root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
+        root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(NativeUiTokens.imeToolbarHeightDp)))
         root.addView(keyboard, LinearLayout.LayoutParams(-1, -2))
         keyboard.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
             if (bottom != oldBottom) {
@@ -693,10 +695,10 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             items.forEach { value ->
                 val output = KeyAlternates.output(value, capital)
                 val button =
-                    chip(KeyAlternates.label(output)) {
+                    alternateChip(KeyAlternates.label(output)) {
                         window.dismiss()
                         feedback.emit(FeedbackEvent.KEY)
-                        if (ui.state.editorEpoch != epoch || activeSession !== destination) return@chip
+                        if (ui.state.editorEpoch != epoch || activeSession !== destination) return@alternateChip
                         if (domains) destination.appendDomainSuffix(output) else destination.insertAlternate(output)
                         if (shift.mode == ShiftMode.ONCE) {
                             shift.consume()
@@ -750,38 +752,57 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         android.widget.Toast.makeText(this, label, android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    private fun chip(label: String, action: () -> Unit): Button =
+    // Alternate-key popups and IME menus own their styling decisions independently.
+    // Both currently inherit the function-key palette, preserving existing themes.
+    private fun alternateChip(label: String, action: () -> Unit): Button {
+        val theme = keyboard.theme
+        val metrics = NativeUiTokens.alternateChipMetrics
+        return popupChip(label, metrics, theme.text,
+            popupChipSurface(theme.function, theme.functionFill, theme.border, metrics.cornerRadiusDp),
+            action)
+    }
+
+    private fun menuChip(label: String, action: () -> Unit): Button {
+        val theme = keyboard.theme
+        val metrics = NativeUiTokens.imeMenuChipMetrics
+        return popupChip(label, metrics, theme.text,
+            popupChipSurface(theme.function, theme.functionFill, theme.border, metrics.cornerRadiusDp),
+            action)
+    }
+
+    private fun popupChip(
+        label: String,
+        metrics: PopupChipMetrics,
+        textColor: Int,
+        surface: android.graphics.drawable.Drawable,
+        action: () -> Unit,
+    ): Button =
         Button(uiContext).apply {
             text = label
             isAllCaps = false
-            textSize = 17f
-            minWidth = dp(56)
-            minimumWidth = dp(56)
+            textSize = metrics.textSizeSp
+            minWidth = dp(metrics.minimumWidthDp)
+            minimumWidth = dp(metrics.minimumWidthDp)
             minimumHeight = 0
-            setTextColor(keyboard.theme.text)
-            background = toolbarSurface()
+            setTextColor(textColor)
+            background = surface
             tag = keyboard.theme
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(metrics.horizontalPaddingDp), 0, dp(metrics.horizontalPaddingDp), 0)
             setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(metrics.endMarginDp) }
         }
 
-    private fun toolbarSurface(): android.graphics.drawable.RippleDrawable {
-        val theme = keyboard.theme
-        val shape =
-            ThemeSurface(
-                theme.function,
-                theme.functionFill,
-                dp(NativeUiTokens.controlCornerDp).toFloat(),
-                theme.border,
-                dp(1).toFloat(),
-            )
-        return android.graphics.drawable.RippleDrawable(
+    private fun popupChipSurface(
+        color: Int,
+        fill: ThemeFill,
+        borderColor: Int,
+        cornerRadiusDp: Int,
+    ): android.graphics.drawable.RippleDrawable =
+        android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x33ffffff),
-            shape,
+            ThemeSurface(color, fill, dp(cornerRadiusDp).toFloat(), borderColor, dp(1).toFloat()),
             null,
         )
-    }
 
     private fun refreshTypography() {
         if (!::keyboard.isInitialized) return
@@ -958,7 +979,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 setBackgroundDrawable(
                     android.graphics.drawable.GradientDrawable().apply {
                         setColor(keyboard.theme.deck)
-                        cornerRadius = dp(NativeUiTokens.controlCornerDp).toFloat()
+                        cornerRadius = dp(NativeUiTokens.imeMenuPanelCornerDp).toFloat()
                         setStroke(dp(1), keyboard.theme.border)
                     }
                 )
@@ -982,7 +1003,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             LinearLayout.LayoutParams(0, dp(48), 1f).apply { gravity = Gravity.CENTER_VERTICAL },
         )
         header.addView(
-            chip(uiText(R.string.action_close)) { window.dismiss() },
+            menuChip(uiText(R.string.action_close)) { window.dismiss() },
             LinearLayout.LayoutParams(dp(76), dp(48)),
         )
         column.addView(header)
@@ -990,7 +1011,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             val row = LinearLayout(uiContext).apply { isBaselineAligned = false }
             items.forEach { (label, action) ->
                 row.addView(
-                    chip(label) {
+                    menuChip(label) {
                             window.dismiss()
                             action()
                         }

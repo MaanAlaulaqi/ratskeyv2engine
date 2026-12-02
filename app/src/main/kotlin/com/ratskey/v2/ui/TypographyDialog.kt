@@ -1,13 +1,14 @@
 package com.ratskey.v2.ui
 
 import com.ratskey.v2.R
+import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
+import com.ratskey.v2.ui.settings.designsystem.SettingsTokens
 
 import android.app.AlertDialog
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.widget.*
@@ -18,10 +19,10 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
     val density = context.resources.displayMetrics.density
     fun dp(v: Int) = (v * density).toInt()
     val theme = ThemeStore(context).active()
-    val chrome = NativeUiTokens.from(NativeUiTokens.nearBlackTheme())
+    val chrome = SettingsTokens.forContext(context)
     fun surface(color: Int) = GradientDrawable().apply {
         setColor(color)
-        cornerRadius = dp(NativeUiTokens.controlCornerDp).toFloat()
+        cornerRadius = dp(SettingsTokens.CARD_RADIUS).toFloat()
     }
     var draft = KeyboardTypography.read(prefs)
     val content =
@@ -149,9 +150,5 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
             onSaved()
         }
         .show()
-    dialog.window?.setBackgroundDrawable(
-        InsetDrawable(surface(chrome.contentSurface), dp(16), dp(8), dp(16), dp(8))
-    )
-    listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE)
-        .forEach { dialog.getButton(it)?.setTextColor(chrome.highlightText) }
+    SettingsChrome(context, chrome).styleDialog(dialog)
 }

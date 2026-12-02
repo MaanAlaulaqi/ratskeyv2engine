@@ -1,6 +1,7 @@
 package com.ratskey.v2.ui
 
 import com.ratskey.v2.R
+import com.ratskey.v2.ui.settings.designsystem.SettingsTokens
 
 import android.app.Activity
 import android.content.res.ColorStateList
@@ -23,7 +24,7 @@ import com.ratskey.v2.ime.TypingPreferences
 /** Live field-specific settings. Each expandable section owns only its own preferences. */
 class FieldConfigurationActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("keyboard_preferences", MODE_PRIVATE) }
-    private val chrome by lazy { NativeUiTokens.from(NativeUiTokens.nearBlackTheme()) }
+    private val chrome by lazy { SettingsTokens.forContext(this) }
     private val sections = mutableMapOf<FormattingContext, Section>()
     private var expanded: FormattingContext? = null
     private var syncing = false
@@ -194,7 +195,7 @@ class FieldConfigurationActivity : Activity() {
             ColorStateList.valueOf(chrome.pressedSurface),
             GradientDrawable().apply {
                 setColor(chrome.controlSurface)
-                cornerRadius = dp(NativeUiTokens.controlCornerDp).toFloat()
+                cornerRadius = dp(SettingsTokens.CARD_RADIUS).toFloat()
             }, null,
         )
         setOnClickListener { action() }

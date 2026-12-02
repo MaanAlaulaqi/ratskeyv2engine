@@ -258,7 +258,7 @@ class GestureKeyboardView(
     private fun screenBudget(): Int = KeyboardHeightPolicy.screenBudgetPx(
         resources.displayMetrics.heightPixels,
         resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
-        (NativeUiTokens.toolbarHeightDp * density).roundToInt(),
+        (NativeUiTokens.keyboardToolbarBudgetDp * density).roundToInt(),
     )
 
     private fun retryHeightLayout() {
@@ -512,8 +512,8 @@ class GestureKeyboardView(
                 4 * density,
                 width - 4 * density,
                 height - 4 * density,
-                NativeUiTokens.controlCornerDp * density,
-                NativeUiTokens.controlCornerDp * density,
+                NativeUiTokens.trackpadOverlayCornerDp * density,
+                NativeUiTokens.trackpadOverlayCornerDp * density,
                 paint,
             )
             paint.color = theme.text

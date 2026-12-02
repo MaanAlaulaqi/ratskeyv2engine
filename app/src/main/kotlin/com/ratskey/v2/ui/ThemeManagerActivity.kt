@@ -1,13 +1,14 @@
 package com.ratskey.v2.ui
 
 import com.ratskey.v2.R
+import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
+import com.ratskey.v2.ui.settings.designsystem.SettingsTokens
 
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.view.Gravity
@@ -46,7 +47,7 @@ class ThemeManagerActivity : Activity() {
     private val randomizeGroup get() = groupTitles.lastIndex
     private val previewTabs = mutableListOf<Button>()
     // Application chrome stays coherent independently of the draft/active keyboard colors.
-    private val chrome by lazy { NativeUiTokens.from(NativeUiTokens.nearBlackTheme()) }
+    private val chrome by lazy { SettingsTokens.forContext(this) }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
@@ -58,7 +59,7 @@ class ThemeManagerActivity : Activity() {
             isBaselineAligned = false
         }
 
-    private fun surface(color: Int, radius: Int = NativeUiTokens.controlCornerDp) =
+    private fun surface(color: Int, radius: Int = SettingsTokens.CARD_RADIUS) =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
@@ -93,13 +94,7 @@ class ThemeManagerActivity : Activity() {
         return RippleDrawable(ColorStateList.valueOf(chrome.pressedSurface), shape, null)
     }
 
-    private fun styleDialog(dialog: AlertDialog) {
-        dialog.window?.setBackgroundDrawable(
-            InsetDrawable(surface(chrome.contentSurface), dp(16), dp(8), dp(16), dp(8))
-        )
-        listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)
-            .forEach { dialog.getButton(it)?.setTextColor(chrome.highlightText) }
-    }
+    private fun styleDialog(dialog: AlertDialog) = SettingsChrome(this, chrome).styleDialog(dialog)
 
     private fun header(title: String, subtitle: String) {
         root.addView(text(title, 25f))

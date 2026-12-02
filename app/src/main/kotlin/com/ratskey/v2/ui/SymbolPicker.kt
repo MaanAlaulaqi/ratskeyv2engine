@@ -131,7 +131,7 @@ class SymbolPicker(
                     ColorStateList.valueOf(tokens.pressedSurface),
                     null,
                     ThemeSurface(tokens.contentSurface, ThemeFill.solid(tokens.contentSurface),
-                        dp(NativeUiTokens.controlCornerDp).toFloat()),
+                        dp(NativeUiTokens.pickerCellCornerDp).toFloat()),
                 )
                 setPadding(dp(2), dp(2), dp(2), dp(2))
             }
@@ -177,7 +177,7 @@ class SymbolPicker(
         header.addView(tabScroll, LayoutParams(0, -1, 1f))
         if (searchQuery == null) header.addView(searchButton(), LayoutParams(dp(48), -1))
         header.addView(button("×", context.getString(R.string.picker_close_symbol_picker)) { dismiss() }, LayoutParams(dp(48), -1))
-        addView(header, LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
+        addView(header, LayoutParams(-1, dp(NativeUiTokens.pickerHeaderHeightDp)))
         updateTabs()
 
         val filterBar = horizontal(filters)
@@ -249,7 +249,7 @@ class SymbolPicker(
     private fun setButtonAppearance(button: View, selected: Boolean) {
         button.isSelected = selected
         if (button is TextView) button.setTextColor(if (selected) tokens.selectedText else tokens.primaryText)
-        val radius = dp(NativeUiTokens.controlCornerDp).toFloat()
+        val radius = dp(NativeUiTokens.pickerChipCornerDp).toFloat()
         val ripple = RippleDrawable(
             ColorStateList.valueOf(tokens.pressedSurface),
             if (selected) ThemeSurface(
