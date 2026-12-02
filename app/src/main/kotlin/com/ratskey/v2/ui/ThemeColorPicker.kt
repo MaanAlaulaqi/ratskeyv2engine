@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.*
@@ -32,14 +34,14 @@ internal fun pickThemeColor(
             hint = if (opacity) "#AARRGGBB" else "#RRGGBB"
             inputType = android.text.InputType.TYPE_CLASS_TEXT
         }
-    val sliders = mutableMapOf<String, SeekBar>()
+    val sliders = mutableMapOf<Int, SeekBar>()
     fun current() = Color.HSVToColor(alpha, hsv)
     fun refresh() {
         swatch.setBackgroundColor(current())
-        sliders["Hue"]?.progress = hsv[0].toInt()
-        sliders["Saturation"]?.progress = (hsv[1] * 100).roundToInt()
-        sliders["Brightness"]?.progress = (hsv[2] * 100).roundToInt()
-        sliders["Opacity"]?.progress = alpha
+        sliders[R.string.color_hue]?.progress = hsv[0].toInt()
+        sliders[R.string.color_saturation]?.progress = (hsv[1] * 100).roundToInt()
+        sliders[R.string.color_brightness]?.progress = (hsv[2] * 100).roundToInt()
+        sliders[R.string.color_opacity]?.progress = alpha
         exact.setText(
             if (opacity) String.format("#%08X", current())
             else String.format("#%06X", current() and 0xffffff)
@@ -50,7 +52,7 @@ internal fun pickThemeColor(
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
             init {
-                contentDescription = "Saturation and brightness color picker"
+                contentDescription = context.getString(R.string.color_saturation_and_brightness_color_picker)
             }
 
             override fun onDraw(c: Canvas) {
@@ -106,12 +108,13 @@ internal fun pickThemeColor(
                 return true
             }
         }
-    fun slider(label: String, max: Int, value: Int, change: (Int) -> Unit) {
+    fun slider(labelRes: Int, max: Int, value: Int, change: (Int) -> Unit) {
+        val label = context.getString(labelRes)
         box.addView(TextView(context).apply { text = label })
         box.addView(
             SeekBar(context).apply {
                 contentDescription = label
-                sliders[label] = this
+                sliders[labelRes] = this
                 this.max = max
                 progress = value
                 setOnSeekBarChangeListener(
@@ -137,10 +140,10 @@ internal fun pickThemeColor(
         )
     }
     box.addView(plane, LinearLayout.LayoutParams(-1, dp(180)))
-    slider("Hue", 359, hsv[0].toInt()) { hsv[0] = it.toFloat() }
-    slider("Saturation", 100, (hsv[1] * 100).roundToInt()) { hsv[1] = it / 100f }
-    slider("Brightness", 100, (hsv[2] * 100).roundToInt()) { hsv[2] = it / 100f }
-    if (opacity) slider("Opacity", 255, alpha) { alpha = it }
+    slider(R.string.color_hue, 359, hsv[0].toInt()) { hsv[0] = it.toFloat() }
+    slider(R.string.color_saturation, 100, (hsv[1] * 100).roundToInt()) { hsv[1] = it / 100f }
+    slider(R.string.color_brightness, 100, (hsv[2] * 100).roundToInt()) { hsv[2] = it / 100f }
+    if (opacity) slider(R.string.color_opacity, 255, alpha) { alpha = it }
     box.addView(swatch, LinearLayout.LayoutParams(-1, dp(38)))
     box.addView(exact)
     refresh()
@@ -148,8 +151,8 @@ internal fun pickThemeColor(
         AlertDialog.Builder(context)
             .setTitle(title)
             .setView(ScrollView(context).apply { addView(box) })
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Apply", null)
+            .setNegativeButton(context.getString(R.string.action_cancel), null)
+            .setPositiveButton(context.getString(R.string.action_apply), null)
             .create()
     dialog.show()
     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -158,6 +161,6 @@ internal fun pickThemeColor(
                 onColor(if (opacity) it else it or 0xff000000.toInt())
                 dialog.dismiss()
             }
-            .onFailure { exact.error = "Enter a valid hex color" }
+            .onFailure { exact.error = context.getString(R.string.color_enter_a_valid_hex_color) }
     }
 }

@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -118,8 +120,8 @@ class GestureKeyboardView(
         KeyboardAccessibilityProvider(
             this,
             keys = { display?.keys.orEmpty() },
-            label = { key -> KeyboardAccessibilityProvider.accessibleLabel(
-                key, label(key, events.capital()), events.shiftMode().name.lowercase()) },
+            label = { key -> KeyboardAccessibilityProvider.accessibleLabel(context,
+                key, label(key, events.capital()), events.shiftMode()) },
             canActivate = { !hasActiveInteraction },
             click = { key ->
                 if (hasActiveInteraction) false else {
@@ -198,9 +200,9 @@ class GestureKeyboardView(
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             val next =
                 when (events.shiftMode()) {
-                    ShiftMode.OFF -> "Lowercase"
-                    ShiftMode.ONCE -> "Shift on"
-                    ShiftMode.LOCKED -> "Caps lock on"
+                    ShiftMode.OFF -> context.getString(R.string.access_lowercase)
+                    ShiftMode.ONCE -> context.getString(R.string.access_shift_on)
+                    ShiftMode.LOCKED -> context.getString(R.string.access_caps_lock_on)
                 }
             if (stateDescription != next) stateDescription = next
         }
@@ -305,7 +307,8 @@ class GestureKeyboardView(
     private var deckShader: Shader? = null
 
     init {
-        contentDescription = "RatsKey gesture keyboard"
+        contentDescription = context.getString(R.string.access_ratskey_gesture_keyboard)
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         trailRenderer.prepare(trailAppearance.firstTrail)
         trailRenderer.prepare(trailAppearance.secondTrail)
@@ -518,7 +521,7 @@ class GestureKeyboardView(
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 16 * density
             canvas.drawText(
-                if (trackpad.selecting) "Selecting text" else "Cursor control",
+                if (trackpad.selecting) context.getString(R.string.access_selecting_text) else context.getString(R.string.access_cursor_control),
                 width / 2f,
                 height / 2f - (paint.ascent() + paint.descent()) / 2,
                 paint,

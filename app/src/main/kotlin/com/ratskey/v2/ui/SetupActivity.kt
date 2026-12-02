@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.res.ColorStateList
@@ -60,13 +62,13 @@ class SetupActivity : Activity() {
                 setPadding(0, dp(4), 0, dp(4))
             }
         panel.addView(heading("RatsKey", 30f))
-        panel.addView(heading("V2  ·  Offline two-finger typing", 15f, muted = true))
-        val testing = section("Test input")
+        panel.addView(heading(getString(R.string.settings_v2_offline_two_finger_typing), 15f, muted = true))
+        val testing = section(getString(R.string.settings_test_input))
         testing.addView(
             EditText(this).apply {
                 id = android.R.id.input
                 isSaveEnabled = false
-                hint = "Try two-finger swiping here"
+                hint = getString(R.string.settings_try_two_finger_swiping_here)
                 setTextColor(chrome.primaryText)
                 setHintTextColor(chrome.mutedText)
                 backgroundTintList = ColorStateList.valueOf(chrome.border)
@@ -79,7 +81,7 @@ class SetupActivity : Activity() {
             EditText(this).apply {
                 id = android.R.id.edit
                 isSaveEnabled = false
-                hint = "Dummy password test"
+                hint = getString(R.string.settings_dummy_password_test)
                 setTextColor(chrome.primaryText)
                 setHintTextColor(chrome.mutedText)
                 backgroundTintList = ColorStateList.valueOf(chrome.border)
@@ -87,63 +89,63 @@ class SetupActivity : Activity() {
             },
             LinearLayout.LayoutParams(-1, -2),
         )
-        val setup = section("Keyboard setup")
+        val setup = section(getString(R.string.settings_keyboard_setup))
         setup.addView(
-            button("Enable keyboard") {
+            button(getString(R.string.settings_enable_keyboard)) {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
             }
         )
         setup.addView(
-            button("Select keyboard") {
+            button(getString(R.string.keyboard_select)) {
                 getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             }
         )
         setup.addView(preferenceSwitch(
             KeyboardDisplayBar.SYSTEM_CONTROLS_KEY,
-            "Keyboard switching and hide toolbar page",
+            getString(R.string.settings_keyboard_switching_and_hide_toolbar_page),
             true,
         ))
-        val input = section("Language & layout")
+        val input = section(getString(R.string.settings_language_layout))
         languageButton = button("") { chooseLanguage() }
         layoutButton = button("") { chooseLayout() }
         input.addView(languageButton)
         input.addView(layoutButton)
-        val typing = section("Typing")
+        val typing = section(getString(R.string.settings_typing))
         typing.addView(preferenceSwitch(
             TypingPreferences.ADAPTIVE_RANKING_KEY,
-            "Adaptive word ranking",
+            getString(R.string.settings_adaptive_word_ranking),
             true,
         ))
         typing.addView(TextView(this).apply {
-            text = "Learn from accepted swipe words and deliberate corrections. Preferences stay on this device, separately for each language. Private, password, address and keyboard search fields are excluded."
+            text = getString(R.string.settings_adaptive_ranking_privacy_note)
             textSize = 13f
             setTextColor(chrome.mutedText)
             setPadding(dp(8), dp(4), dp(8), dp(6))
         })
         lateinit var resetRanking: Button
-        resetRanking = button("Reset learned rankings") { confirmRankingReset(resetRanking) }
+        resetRanking = button(getString(R.string.settings_reset_learned_rankings)) { confirmRankingReset(resetRanking) }
         typing.addView(resetRanking)
-        typing.addView(button("Per text field type configuration  ›") {
+        typing.addView(button(getString(R.string.settings_per_text_field_type_configuration)) {
             startActivity(Intent(this, FieldConfigurationActivity::class.java))
         })
-        val feedback = section("Feedback")
-        feedback.addView(preferenceSwitch("key_sound", "Sound on keypress", false))
-        feedback.addView(preferenceSwitch("key_vibration", "Vibrate on keypress and gestures", false))
-        val appearance = section("Appearance")
+        val feedback = section(getString(R.string.settings_feedback))
+        feedback.addView(preferenceSwitch("key_sound", getString(R.string.settings_sound_on_keypress), false))
+        feedback.addView(preferenceSwitch("key_vibration", getString(R.string.settings_vibrate_on_keypress_and_gestures), false))
+        val appearance = section(getString(R.string.appearance_title))
         themeButton =
-            button("Theme profiles · ${themes.active().name}  ›") {
+            button(getString(R.string.settings_theme_profiles_value, themes.active().name)) {
                 startActivity(Intent(this, ThemeManagerActivity::class.java))
             }
         appearance.addView(themeButton)
         appearance.addView(
-            button("Keyboard text size  ›") {
+            button(getString(R.string.settings_keyboard_text_size)) {
                 showTypographyDialog(this, prefs) {
                     preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
                 }
             }
         )
         appearance.addView(TextView(this).apply {
-            text = "Device-wide text size and symbol density apply to profiles that inherit defaults. Edit per-profile overrides in Theme profiles."
+            text = getString(R.string.settings_appearance_defaults_note)
             textSize = 12f
             setTextColor(chrome.mutedText)
             setPadding(dp(6), dp(4), dp(6), dp(4))
@@ -156,7 +158,7 @@ class SetupActivity : Activity() {
         }
         appearance.addView(heightButton)
         appearance.addView(TextView(this).apply {
-            text = "Swipe upward from Backspace to cycle through small height changes. The fourth swipe resets to smallest."
+            text = getString(R.string.settings_keyboard_height_note)
             textSize = 13f
             setTextColor(chrome.mutedText)
             setPadding(dp(8), dp(4), dp(8), dp(6))
@@ -290,23 +292,23 @@ class SetupActivity : Activity() {
 
     private fun confirmRankingReset(control: Button) {
         AlertDialog.Builder(this)
-            .setTitle("Reset learned rankings?")
+            .setTitle(getString(R.string.settings_reset_rankings_confirm))
             .setMessage(
-                "Clear learned swipe preferences for every language. Explicitly saved dictionary words, themes and typing settings will not be removed. New preferences can be learned if adaptive word ranking stays enabled."
+                getString(R.string.settings_reset_rankings_confirm_note)
             )
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Reset") { _, _ ->
+            .setNegativeButton(getString(R.string.action_cancel), null)
+            .setPositiveButton(getString(R.string.action_reset)) { _, _ ->
                 control.isEnabled = false
-                control.text = "Resetting learned rankings…"
+                control.text = getString(R.string.settings_resetting_learned_rankings)
                 AdaptiveWordStore.get(applicationContext).reset { persisted ->
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         control.isEnabled = true
-                        control.text = if (persisted) "Reset learned rankings" else "Reset failed · Retry"
+                        control.text = if (persisted) getString(R.string.settings_reset_learned_rankings) else getString(R.string.settings_reset_failed_retry)
                         Toast.makeText(
                             this,
-                            if (persisted) "Learned rankings reset."
-                            else "Could not save the reset. Previous rankings may return after restart. Please retry.",
+                            if (persisted) getString(R.string.settings_learned_rankings_reset)
+                            else getString(R.string.settings_reset_rankings_failure),
                             Toast.LENGTH_LONG,
                         ).show()
                     }
@@ -324,10 +326,10 @@ class SetupActivity : Activity() {
 
     private fun refreshSizing() {
         val comfortable = prefs.getString("picker_density", "compact") == "comfortable"
-        densityButton.text = "Symbol density · " + (if (comfortable) "Comfortable" else "Compact") + "  ›"
+        densityButton.text = getString(R.string.settings_symbol_density_value, getString(if (comfortable) R.string.density_comfortable else R.string.density_compact))
         val step = KeyboardHeightPolicy.normalize(prefs.getInt(heightPreferenceKey(), 0))
-        heightButton.text = if (step > 0) "Reset keyboard height · ${KeyboardHeightPolicy.label(step)}" else
-            "Keyboard height · Smallest"
+        heightButton.text = if (step > 0) getString(R.string.settings_reset_height, heightLabel(step)) else
+            getString(R.string.settings_height_smallest)
         heightButton.isEnabled = step > 0
         heightButton.alpha = if (step > 0) 1f else .8f
         if (::preview.isInitialized) preview.heightStep = step
@@ -336,21 +338,21 @@ class SetupActivity : Activity() {
     private fun chooseDensity() {
         val comfortable = prefs.getString("picker_density", "compact") == "comfortable"
         AlertDialog.Builder(this)
-            .setTitle("Symbol density")
-            .setSingleChoiceItems(arrayOf("Compact · more items", "Comfortable · larger targets"),
+            .setTitle(getString(R.string.symbol_density))
+            .setSingleChoiceItems(arrayOf(getString(R.string.settings_compact_more_items), getString(R.string.settings_comfortable_larger_targets)),
                 if (comfortable) 1 else 0) { dialog, index ->
                 prefs.edit().putString("picker_density", if (index == 1) "comfortable" else "compact").apply()
                 refreshSizing()
                 dialog.dismiss()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.action_cancel), null)
             .show()
     }
 
     private fun chooseLanguage() {
         val options = layouts.languages
         AlertDialog.Builder(this)
-            .setTitle("Keyboard language")
+            .setTitle(getString(R.string.keyboard_language))
             .setSingleChoiceItems(
                 options.map { it.name }.toTypedArray(),
                 options.indexOfFirst { it.code == selection.current().language.code },
@@ -359,30 +361,30 @@ class SetupActivity : Activity() {
                 refreshSelection()
                 dialog.dismiss()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.action_cancel), null)
             .show()
     }
 
     private fun chooseLayout() {
         val options = KeyboardSelection.choices.entries.toList()
         AlertDialog.Builder(this)
-            .setTitle("Keyboard layout")
+            .setTitle(getString(R.string.keyboard_layout))
             .setSingleChoiceItems(
-                options.map { it.value }.toTypedArray(),
+                options.map { layoutLabel(it.key) }.toTypedArray(),
                 options.indexOfFirst { it.key == selection.current().layout },
             ) { dialog, index ->
                 selection.selectLayout(options[index].key)
                 refreshSelection()
                 dialog.dismiss()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(getString(R.string.action_cancel), null)
             .show()
     }
 
     private fun refreshSelection() {
         val state = selection.current()
-        languageButton.text = "Language · ${state.language.name}  ›"
-        layoutButton.text = "Layout · ${KeyboardSelection.choices[state.layout]}  ›"
+        languageButton.text = getString(R.string.settings_language_value, state.language.name)
+        layoutButton.text = getString(R.string.settings_layout_value, layoutLabel(state.layout))
         layoutButton.isEnabled = state.language.latin
         layoutButton.alpha = if (state.language.latin) 1f else .6f
         val (display, alpha) = layouts.names(state.language, state.layout)
@@ -392,6 +394,6 @@ class SetupActivity : Activity() {
     private fun refreshTheme() {
         preview.theme = themes.active()
         preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
-        themeButton.text = "Theme profiles · ${themes.active().name}  ›"
+        themeButton.text = getString(R.string.settings_theme_profiles_value, themes.active().name)
     }
 }

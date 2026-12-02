@@ -65,7 +65,7 @@ class SymbolPicker(
     private val preferences = context.getSharedPreferences("keyboard_preferences", Context.MODE_PRIVATE)
     private val tokens = NativeUiTokens.from(theme)
 
-    private val tabs = listOf("emoji" to "Emoji", "unicode" to "Unicode", "emotes" to "Emotes")
+    private val tabs = listOf("emoji" to context.getString(R.string.symbol_emoji), "unicode" to context.getString(R.string.symbol_unicode), "emotes" to context.getString(R.string.symbol_emotes))
     private val states = tabs.associate { (value, _) -> value to TabState(value).apply { if (searchQuery != null) filter = "all" } }
     var currentMode: String = initialMode.takeIf { it in states } ?: "emoji"
         private set
@@ -155,6 +155,7 @@ class SymbolPicker(
     }
 
     init {
+        layoutDirection = resources.configuration.layoutDirection
         orientation = VERTICAL
         background = ThemeSurface(tokens.background, tokens.backgroundFill)
         setPadding(dp(NativeUiTokens.panelPaddingDp), 0, dp(NativeUiTokens.panelPaddingDp), 0)
@@ -175,7 +176,7 @@ class SymbolPicker(
         val tabScroll = horizontal(tabRow).apply { isFillViewport = true }
         header.addView(tabScroll, LayoutParams(0, -1, 1f))
         if (searchQuery == null) header.addView(searchButton(), LayoutParams(dp(48), -1))
-        header.addView(button("×", "Close symbol picker") { dismiss() }, LayoutParams(dp(48), -1))
+        header.addView(button("×", context.getString(R.string.picker_close_symbol_picker)) { dismiss() }, LayoutParams(dp(48), -1))
         addView(header, LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
         updateTabs()
 
@@ -183,7 +184,7 @@ class SymbolPicker(
         addView(filterBar, LayoutParams(-1, dp(48)))
         if (searchQuery != null) {
             filterBar.visibility = View.GONE
-            addView(button(searchQuery, "Edit search query: $searchQuery") {
+            addView(button(searchQuery, context.getString(R.string.picker_edit_query, searchQuery)) {
                 if (!closed) startSearch(currentMode)
             }, LayoutParams(-1, dp(48)))
         }
@@ -233,7 +234,7 @@ class SymbolPicker(
         }
 
     private fun searchButton() = ImageButton(context).apply {
-        contentDescription = "Search"
+        contentDescription = context.getString(R.string.action_search)
         minimumWidth = dp(48)
         minimumHeight = dp(48)
         scaleType = ImageView.ScaleType.CENTER
@@ -351,28 +352,28 @@ class SymbolPicker(
         if (searchQuery != null) return
         when (currentMode) {
             "emoji" -> {
-                filterButton("All", "all")
-                filterButton("Recent", "recent")
-                filterButton("Frequent", "frequent")
+                filterButton(context.getString(R.string.symbol_all), "all")
+                filterButton(context.getString(R.string.symbol_recent), "recent")
+                filterButton(context.getString(R.string.symbol_frequent), "frequent")
                 EmojiCategory.entries.forEach { category ->
-                    filterButton(category.label, "group:${category.catalogId}")
+                    filterButton(context.emojiCategoryLabel(category), "group:${category.catalogId}")
                 }
             }
             "unicode" -> {
-                filterButton("Math", "block:Mathematical Operators")
-                filterButton("All", "all")
-                filters.addView(button("Blocks") { showBlocks() }, LayoutParams(-2, -1))
+                filterButton(context.getString(R.string.picker_math), "block:Mathematical Operators")
+                filterButton(context.getString(R.string.symbol_all), "all")
+                filters.addView(button(context.getString(R.string.picker_blocks)) { showBlocks() }, LayoutParams(-2, -1))
                 filterButton("CP437", "oem")
                 filterButton("CP1252", "win")
-                filterButton("Recent", "recent")
-                filterButton("Frequent", "frequent")
+                filterButton(context.getString(R.string.symbol_recent), "recent")
+                filterButton(context.getString(R.string.symbol_frequent), "frequent")
                 if (state.filter.startsWith("block:") && state.filter != "block:Mathematical Operators")
                     filterButton(state.filter.substringAfter("block:"), state.filter)
             }
             else -> {
-                filterButton("All", "all")
-                filterButton("Recent", "recent")
-                filterButton("Frequent", "frequent")
+                filterButton(context.getString(R.string.symbol_all), "all")
+                filterButton(context.getString(R.string.symbol_recent), "recent")
+                filterButton(context.getString(R.string.symbol_frequent), "frequent")
             }
         }
         val tab = state
@@ -393,11 +394,11 @@ class SymbolPicker(
             main.post {
                 if (closed || currentMode != "unicode" || request != filterGeneration) return@post
                 if (blocks.isFailure) {
-                    terminalStatus.text = "Unicode blocks unavailable"
+                    terminalStatus.text = context.getString(R.string.picker_unicode_blocks_unavailable)
                     return@post
                 }
                 filters.removeAllViews()
-                filters.addView(button("Back") { rebuildFilters() }, LayoutParams(-2, -1))
+                filters.addView(button(context.getString(R.string.action_back)) { rebuildFilters() }, LayoutParams(-2, -1))
                 blocks.getOrDefault(emptyList()).forEach { block -> filterButton(block, "block:$block") }
                 (filters.parent as? HorizontalScrollView)?.scrollTo(0, 0)
             }
@@ -439,7 +440,7 @@ class SymbolPicker(
         if (closed) return
         val request = tab.results.next() ?: return
         val filter = tab.filter
-        if (request.offset == 0) setStatus(tab, "Loading…")
+        if (request.offset == 0) setStatus(tab, context.getString(R.string.symbol_loading))
         worker.execute {
             val result = runCatching {
                 when (filter) {
@@ -457,12 +458,12 @@ class SymbolPicker(
                 if (closed || !tab.results.accept(request, result.getOrDefault(emptyList()))) return@post
                 if (request.offset == 0) {
                     setStatus(tab, when {
-                        result.isFailure -> "Unavailable"
-                        tab.results.items.isEmpty() && filter in setOf("recent", "frequent") -> "No selections yet"
-                        tab.results.items.isEmpty() -> "No symbols"
+                        result.isFailure -> context.getString(R.string.symbol_unavailable)
+                        tab.results.items.isEmpty() && filter in setOf("recent", "frequent") -> context.getString(R.string.picker_no_selections_yet)
+                        tab.results.items.isEmpty() -> context.getString(R.string.picker_no_symbols)
                         else -> ""
                     })
-                } else if (result.isFailure) setStatus(tab, "Unable to load more")
+                } else if (result.isFailure) setStatus(tab, context.getString(R.string.picker_unable_to_load_more))
                 if (state === tab) {
                     adapter.notifyDataSetChanged()
                     if (request.offset == 0 || tab.restorePending) {

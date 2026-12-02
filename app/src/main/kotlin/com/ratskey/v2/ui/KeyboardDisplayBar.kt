@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -35,6 +37,7 @@ internal class KeyboardDisplayBar(context: Context) :
         val description: String? = null,
         val sectionHeading: Boolean = false,
         val symbolResult: Boolean = false,
+        val saveWord: Boolean = false,
     )
 
     enum class Mode {
@@ -67,6 +70,7 @@ internal class KeyboardDisplayBar(context: Context) :
             addView(suggestions, FrameLayout.LayoutParams(-2, -1))
         }
     private val searchPrefix = LinearLayout(context).apply {
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
@@ -135,7 +139,7 @@ internal class KeyboardDisplayBar(context: Context) :
         if (next == page) return false
         page = next
         renderTools(toolPages)
-        tools.announceForAccessibility("Toolbar page ${page + 1} of ${toolPages.size}")
+        tools.announceForAccessibility(context.getString(R.string.toolbar_page, page + 1, toolPages.size))
         return true
     }
 
@@ -153,7 +157,7 @@ internal class KeyboardDisplayBar(context: Context) :
         tools.visibility = if (mode == Mode.TOOLS) View.VISIBLE else View.GONE
         searchPrefix.visibility = if (mode == Mode.SEARCH) View.VISIBLE else View.GONE
         scroll.visibility = if (mode == Mode.TOOLS) View.GONE else View.VISIBLE
-        val firstCandidate = items.indexOfFirst { !it.label.startsWith("+ ") }
+        val firstCandidate = items.indexOfFirst { !it.saveWord }
         for ((index, item) in items.withIndex()) {
             val pinned = mode == Mode.SEARCH && index < 2
             val parent = if (pinned) searchPrefix else if (mode == Mode.TOOLS) tools else suggestions
@@ -182,7 +186,7 @@ internal class KeyboardDisplayBar(context: Context) :
                 cell.layoutParams = params
             }
             val primary = mode == Mode.CANDIDATES && index == firstCandidate
-            val saveWord = mode == Mode.CANDIDATES && item.label.startsWith("+ ")
+            val saveWord = mode == Mode.CANDIDATES && item.saveWord
             cell.ellipsize = if (mode == Mode.SEARCH && index == 1) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
             cell.text = item.label
             cell.contentDescription = item.description ?: item.label
@@ -274,7 +278,7 @@ internal class KeyboardDisplayBar(context: Context) :
 
         init {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            contentDescription = "Swipeable keyboard toolbar"
+            contentDescription = context.getString(R.string.toolbar_swipeable_keyboard_toolbar)
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {

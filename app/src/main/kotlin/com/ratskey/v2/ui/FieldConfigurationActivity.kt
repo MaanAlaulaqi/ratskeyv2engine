@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.Typeface
@@ -41,16 +43,16 @@ class FieldConfigurationActivity : Activity() {
             setBackgroundColor(chrome.background)
             setPadding(dp(16), dp(12), dp(16), dp(20))
         }
-        root.addView(button("Back to keyboard settings") { finish() })
+        root.addView(button(getString(R.string.field_back_to_keyboard_settings)) { finish() })
         root.addView(TextView(this).apply {
-            text = "Per text field type configuration"
+            text = getString(R.string.field_per_text_field_type_configuration)
             textSize = 23f
             setTypeface(null, Typeface.BOLD)
             setTextColor(chrome.primaryText)
             setPadding(dp(6), dp(14), dp(6), dp(6))
             if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         })
-        root.addView(note("Changes apply immediately. Expand a field type to configure its formatting and gestures."))
+        root.addView(note(getString(R.string.field_immediate_changes_note)))
         val options = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(ScrollView(this).apply {
             isFillViewport = true
@@ -76,11 +78,11 @@ class FieldConfigurationActivity : Activity() {
     }
 
     private fun addSection(parent: LinearLayout, context: FormattingContext) {
-        val header = button(context.title) {
+        val header = button(fieldTitle(context)) {
             expanded = if (expanded == context) null else context
             updateSections()
         }
-        header.contentDescription = context.title
+        header.contentDescription = fieldTitle(context)
         parent.addView(header)
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -92,30 +94,30 @@ class FieldConfigurationActivity : Activity() {
         val section = Section(header, body, toggles)
         sections[context] = section
         body.addView(note(when (context) {
-            FormattingContext.NORMAL -> "Choose automatic formatting and gestures for ordinary text."
-            FormattingContext.WEB -> "Choose formatting for browser searches and addresses. Website endings always attach without an extra gap."
-            FormattingContext.EMAIL -> "Choose formatting for email address fields only."
-            FormattingContext.PASSWORD -> "Password input stays literal. Word prediction, learning, word deletion and text trackpad access remain disabled."
-            FormattingContext.RAW -> "Compatible typing keeps swipe words and contextual deletion in terminal and other unclassified editors. These editors never learn words or retain previous-word suggestions."
-            FormattingContext.NUMBER, FormattingContext.PHONE -> "These fields always use literal input; choose which editing gestures to allow."
+            FormattingContext.NORMAL -> getString(R.string.field_normal_note)
+            FormattingContext.WEB -> getString(R.string.field_web_note)
+            FormattingContext.EMAIL -> getString(R.string.field_email_note)
+            FormattingContext.PASSWORD -> getString(R.string.field_password_note)
+            FormattingContext.RAW -> getString(R.string.field_terminal_note)
+            FormattingContext.NUMBER, FormattingContext.PHONE -> getString(R.string.field_literal_note)
         }))
         if (context == FormattingContext.RAW) {
-            addToggle(section, TypingPreferences.RAW_LITERAL_KEY, "Strict literal input", false)
-            body.addView(note("Use this only if an editor cannot handle composing text. Sends characters immediately without predictions, automatic formatting or surrounding-text gestures."))
+            addToggle(section, TypingPreferences.RAW_LITERAL_KEY, getString(R.string.field_strict_literal_input), false)
+            body.addView(note(getString(R.string.field_strict_literal_note)))
         }
         if (context.allowsFormatting) {
-            body.addView(note("Automatic formatting", heading = true))
+            body.addView(note(getString(R.string.field_automatic_formatting), heading = true))
             FormattingOption.entries.forEach { option ->
-                addToggle(section, option.key(context), option.label, option.default(context),
+                addToggle(section, option.key(context), formattingLabel(option), option.default(context),
                     compatibleOnly = context == FormattingContext.RAW)
             }
         }
-        body.addView(note("Gestures", heading = true))
+        body.addView(note(getString(R.string.field_gestures), heading = true))
         FieldGesture.entries.filter { it.available(context) }.forEach { gesture ->
-            addToggle(section, gesture.key(context), gesture.label, gesture.default(context),
+            addToggle(section, gesture.key(context), gestureLabel(gesture), gesture.default(context),
                 compatibleOnly = context == FormattingContext.RAW && gesture != FieldGesture.PUNCTUATION)
         }
-        body.addView(button("Reset defaults") {
+        body.addView(button(getString(R.string.action_reset_defaults)) {
             val editor = prefs.edit()
             toggles.forEach { editor.remove(it.key) }
             editor.apply()
@@ -157,9 +159,9 @@ class FieldConfigurationActivity : Activity() {
         try {
             sections.forEach { (context, section) ->
                 val open = context == expanded
-                section.header.text = context.title + if (open) "  ⌄" else "  ›"
+                section.header.text = fieldTitle(context) + if (open) "  ⌄" else "  ›"
                 if (android.os.Build.VERSION.SDK_INT >= 30)
-                    section.header.stateDescription = if (open) "Expanded" else "Collapsed"
+                    section.header.stateDescription = if (open) getString(R.string.field_expanded) else getString(R.string.field_collapsed)
                 section.body.visibility = if (open) View.VISIBLE else View.GONE
                 section.toggles.forEach { toggle ->
                     toggle.view.isChecked = prefs.getBoolean(toggle.key, toggle.default)

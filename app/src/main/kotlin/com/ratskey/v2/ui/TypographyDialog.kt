@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.app.AlertDialog
 import android.content.Context
 import android.content.SharedPreferences
@@ -36,7 +38,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
         }
     val candidate =
         TextView(context).apply {
-            text = "hello   ·   world   ·   help"
+            text = context.getString(R.string.typography_hello_world_help)
             gravity = Gravity.CENTER
             setTextColor(theme.text)
         }
@@ -54,7 +56,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
         }
     val toolbar =
         TextView(context).apply {
-            text = "☺ Emoji     Copy     Paste"
+            text = context.getString(R.string.typography_emoji_copy_paste)
             gravity = Gravity.CENTER
             setTextColor(theme.text)
         }
@@ -73,7 +75,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
     fun slider(name: String, min: Int, max: Int, read: () -> Int, write: (Int) -> Unit) {
         val title =
             TextView(context).apply {
-                text = "$name · ${read()} sp"
+                text = context.getString(R.string.typography_value, name, read())
                 setTextColor(chrome.primaryText)
                 setPadding(0, dp(12), 0, 0)
             }
@@ -95,7 +97,7 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
                         ) {
                             if (fromUser) {
                                 write(min + progress)
-                                title.text = "$name · ${read()} sp"
+                                title.text = context.getString(R.string.typography_value, name, read())
                                 redraw()
                             }
                         }
@@ -109,20 +111,20 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
         content.addView(bar)
         updates.add {
             bar.progress = read() - min
-            title.text = "$name · ${read()} sp"
+            title.text = context.getString(R.string.typography_value, name, read())
         }
     }
-    slider("Key labels", KeyboardTypography.MIN_KEY_SP, KeyboardTypography.MAX_KEY_SP, { draft.keySp }) {
+    slider(context.getString(R.string.typography_key_labels), KeyboardTypography.MIN_KEY_SP, KeyboardTypography.MAX_KEY_SP, { draft.keySp }) {
         draft = draft.copy(keySp = it)
     }
-    slider("Secondary hints", 9, 16, { draft.hintSp }) { draft = draft.copy(hintSp = it) }
-    slider("Word suggestions", 14, 24, { draft.candidateSp }) {
+    slider(context.getString(R.string.typography_secondary_hints), 9, 16, { draft.hintSp }) { draft = draft.copy(hintSp = it) }
+    slider(context.getString(R.string.typography_word_suggestions), 14, 24, { draft.candidateSp }) {
         draft = draft.copy(candidateSp = it)
     }
-    slider("Toolbar labels", 12, 19, { draft.toolbarSp }) { draft = draft.copy(toolbarSp = it) }
+    slider(context.getString(R.string.typography_toolbar_labels), 12, 19, { draft.toolbarSp }) { draft = draft.copy(toolbarSp = it) }
     content.addView(
         Button(context).apply {
-            text = "Reset defaults"
+            text = context.getString(R.string.action_reset_defaults)
             isAllCaps = false
             minHeight = dp(48)
             setTextColor(chrome.primaryText)
@@ -139,10 +141,10 @@ internal fun showTypographyDialog(context: Context, prefs: SharedPreferences, on
     )
     redraw()
     val dialog = AlertDialog.Builder(context)
-        .setTitle("Keyboard text size")
+        .setTitle(context.getString(R.string.keyboard_text_size))
         .setView(ScrollView(context).apply { addView(content) })
-        .setNegativeButton("Cancel", null)
-        .setPositiveButton("Apply") { _, _ ->
+        .setNegativeButton(context.getString(R.string.action_cancel), null)
+        .setPositiveButton(context.getString(R.string.action_apply)) { _, _ ->
             draft.write(prefs)
             onSaved()
         }
