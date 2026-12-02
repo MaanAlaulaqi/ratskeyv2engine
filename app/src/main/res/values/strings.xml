@@ -332,4 +332,6 @@
     <string name="theme_font_scope_note">"Choose a typing language to override its fonts independently. Other appearance settings are shared within this profile."</string>
     <string name="theme_use_default_key_font">"Use default key font"</string>
     <string name="theme_use_default_candidate_font">"Use default candidate font"</string>
+    <string name="theme_storage_warning">"Some saved profiles could not be read. Their data has been preserved."</string>
+    <string name="theme_storage_error">"Could not save this profile. Existing data is preserved; try again."</string>
 </resources>

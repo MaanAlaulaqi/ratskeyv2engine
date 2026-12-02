@@ -100,5 +100,81 @@ internal object AppearanceProfileAudit {
         }
         check(globalPrefs.all.toMap() == globalBefore)
         check(store.active() == activeBefore)
+        auditAtomicCreationAndCorruptRecords(context, store, base, theme)
+    }
+
+    private fun auditAtomicCreationAndCorruptRecords(
+        context: Context, store: ThemeStore, base: KeyboardTheme, edited: KeyboardTheme,
+    ) {
+        val prefs = context.getSharedPreferences("keyboard_themes", Context.MODE_PRIVATE)
+        val activeBefore = prefs.getString("active", null)
+        val name = "Appearance atomic audit " + SystemClock.uptimeMillis()
+        val corrupt = "$name corrupt"
+        val orphan = "$name orphan"
+        val wrongName = "$name wrong-name"
+        val created = edited.copy(name = name)
+        var publications = 0
+        val reader = ThemeStore(context)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "profile:$name" || key == "original:$name") {
+                publications++
+                check(reader.profiles().firstOrNull { it.name == name } == created)
+                check(reader.original(name) == base.copy(name = name))
+            }
+        }
+        try {
+            // Notifications can arrive in either order. Every observable state must
+            // already contain the edited profile and its reset baseline.
+            prefs.registerOnSharedPreferenceChangeListener(listener)
+            store.create(created, base, activate = false)
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            check(publications >= 2)
+            check(prefs.getString("active", null) == activeBefore)
+            check(!store.isNameAvailable(name.uppercase()))
+
+            // The live store observes later edits of the selected profile across instances.
+            store.select(name)
+            check(reader.active() == created)
+            val changed = created.copy(appearance = AppearanceProfile())
+            store.save(changed)
+            check(reader.active() == changed)
+            check(reader.original(name) == base.copy(name = name))
+
+            prefs.edit().putString("profile:$corrupt", "{invalid")
+                .putInt("original:$orphan", 1)
+                .putString("profile:$wrongName", store.encode(created))
+                .putString("active", corrupt)
+                .apply()
+            check(store.hasStorageIssue())
+            check(store.active().name == "Graphite")
+            check(prefs.getString("active", null) == corrupt) // fallback is presentation-only
+            check(store.profiles().count { it.name == name } == 1)
+            check(!store.isNameAvailable(corrupt))
+            check(!store.isNameAvailable(orphan))
+            check(!store.isNameAvailable(wrongName))
+            check(runCatching { store.create(created.copy(name = corrupt), base) }.isFailure)
+            check(runCatching { store.create(created.copy(name = orphan), base) }.isFailure)
+            check(runCatching { store.rename(name, wrongName) }.isFailure)
+            check(prefs.getString("profile:$corrupt", null) == "{invalid")
+            check(prefs.getInt("original:$orphan", 0) == 1)
+            check(prefs.getString("profile:$wrongName", null) == store.encode(created))
+
+            prefs.edit().putInt("original:$name", 2).putInt("active", 3).apply()
+            check(store.original(name) == null)
+            check(store.active().name == "Graphite")
+            check(runCatching { store.save(created) }.isFailure)
+            check(runCatching { store.rename(name, "$name renamed") }.isFailure)
+            check(prefs.getInt("original:$name", 0) == 2)
+            check(prefs.getString("profile:$name", null) == store.encode(changed))
+            check(prefs.getInt("active", 0) == 3)
+        } finally {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            prefs.edit()
+                .remove("profile:$name").remove("original:$name")
+                .remove("profile:$corrupt").remove("original:$orphan")
+                .remove("profile:$wrongName")
+                .also { if (activeBefore == null) it.remove("active") else it.putString("active", activeBefore) }
+                .apply()
+        }
     }
 }

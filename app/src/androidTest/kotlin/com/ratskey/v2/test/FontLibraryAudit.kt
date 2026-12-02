@@ -25,6 +25,15 @@ import com.ratskey.v2.ui.TouchBatch
 /** Actual asset load and coverage checks plus unchanged geometry on an Android Canvas. */
 internal object FontLibraryAudit {
     fun run(context: Context) {
+        // Inject a failed load into an isolated cache. A fallback must not become
+        // a permanently cached success, and a successful retry should be reused.
+        val isolatedCache = android.util.LruCache<String, Typeface>(2)
+        var attempts = 0
+        check(FontRepository.cachedFace(isolatedCache, "face") { attempts++; null } == null)
+        check(isolatedCache.size() == 0)
+        check(FontRepository.cachedFace(isolatedCache, "face") { attempts++; Typeface.DEFAULT_BOLD } === Typeface.DEFAULT_BOLD)
+        check(FontRepository.cachedFace(isolatedCache, "face") { error("Reloaded successful face") } === Typeface.DEFAULT_BOLD)
+        check(attempts == 2)
         val repository = FontRepository(context)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         check(repository.resolve(FontChoice()) === Typeface.DEFAULT)

@@ -228,14 +228,16 @@ class ThemeStore(context: Context) {
 
     // Existing custom names keep precedence over newly introduced optional presets.
     val presets: List<KeyboardTheme>
-        get() {
-            val customNames = prefs.all.keys.mapNotNull { key ->
-                key.takeIf { it.startsWith("profile:") }?.removePrefix("profile:")
-            }
-            return allPresets.filterIndexed { index, theme ->
-                index < 4 || customNames.none { it.equals(theme.name, ignoreCase = true) }
-            }
+        get() = presetsFor(prefs.all.keys)
+
+    private fun presetsFor(keys: Set<String>): List<KeyboardTheme> {
+        val customNames = keys.mapNotNull { key ->
+            key.takeIf { it.startsWith("profile:") }?.removePrefix("profile:")
         }
+        return allPresets.filterIndexed { index, theme ->
+            index < 4 || customNames.none { it.equals(theme.name, ignoreCase = true) }
+        }
+    }
 
     private fun palette(
         name: String,
@@ -260,79 +262,174 @@ class ThemeStore(context: Context) {
             color(pressed),
         )
 
-    fun active(): KeyboardTheme {
-        // Persist an initial choice so future upgrades do not reinterpret a fresh-install default.
-        // Existing installs with no explicit theme selection retain Graphite; existing custom
-        // profiles named Carbon continue to shadow the optional preset.
-        val name = prefs.getString("active", null) ?: ThemeSelectionDefaults.initialName(
-            freshInstall,
-            prefs.all.isEmpty(),
-            presets.any { it.name == "Carbon" },
-        ).also { prefs.edit().putString("active", it).apply() }
-        return profiles().firstOrNull { it.name == name } ?: presets.first()
+    // A profile key and its embedded name must agree; otherwise editing/renaming the
+    // decoded name could overwrite an unrelated entry. Keep unreadable records in storage.
+    private fun readRecord(name: String, raw: Any?): KeyboardTheme? =
+        (raw as? String)?.let {
+            try {
+                decode(it).takeIf { theme -> theme.name == name }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    private fun readString(key: String): String? =
+        try {
+            prefs.getString(key, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+
+    private fun profile(name: String): KeyboardTheme? =
+        readRecord(name, readString("profile:$name"))
+
+    fun active(): KeyboardTheme = synchronized(mutationLock) {
+        // Persist an initial choice only when absent, not when an existing record is corrupt.
+        // Existing installs retain Graphite; custom names shadow optional presets.
+        val name = readString("active") ?: if (!prefs.contains("active")) {
+            ThemeSelectionDefaults.initialName(
+                freshInstall,
+                prefs.all.isEmpty(),
+                presets.any { it.name == "Carbon" },
+            ).also { prefs.edit().putString("active", it).apply() }
+        } else null
+        // The live keyboard needs one profile, not a decoded copy of the entire library.
+        // Retain the original precedence of the four legacy presets.
+        allPresets.take(4).firstOrNull { it.name == name }
+            ?: name?.let(::profile)
+            ?: presets.firstOrNull { it.name == name }
+            ?: allPresets.first()
     }
 
-    fun profiles(): List<KeyboardTheme> =
-        presets +
-            prefs.all.entries
+    fun profiles(): List<KeyboardTheme> {
+        val records = prefs.all
+        return presetsFor(records.keys) +
+            records.entries
                 .filter { it.key.startsWith("profile:") }
-                .mapNotNull { runCatching { decode(it.value as String) }.getOrNull() }
+                .mapNotNull { readRecord(it.key.removePrefix("profile:"), it.value) }
                 .sortedBy { it.name }
+    }
 
-    fun select(name: String) {
+    /** A malformed or orphaned record reserves its name rather than becoming writable space. */
+    fun isNameAvailable(name: String): Boolean = synchronized(mutationLock) {
+        isNameAvailable(name, excluding = null)
+    }
+
+    private fun isNameAvailable(name: String, excluding: String?): Boolean =
+        name.isNotBlank() && prefs.all.keys.let { keys ->
+            presetsFor(keys).none { it.name.equals(name, true) } &&
+                keys.none { key ->
+                    val storedName = when {
+                        key.startsWith("profile:") -> key.removePrefix("profile:")
+                        key.startsWith("original:") -> key.removePrefix("original:")
+                        else -> null
+                    }
+                    storedName != null && storedName != excluding && storedName.equals(name, true)
+                }
+        }
+
+    /** Suitable for a generic UI warning; never exposes names, payloads or editor contents. */
+    fun hasStorageIssue(): Boolean = synchronized(mutationLock) {
+        val records = prefs.all
+        val availablePresets = presetsFor(records.keys)
+        records.any { (key, raw) ->
+            when {
+                key.startsWith("profile:") -> readRecord(key.removePrefix("profile:"), raw) == null
+                key.startsWith("original:") -> {
+                    val name = key.removePrefix("original:")
+                    !records.containsKey("profile:$name") || readRecord(name, raw) == null
+                }
+                key == "active" -> {
+                    val name = raw as? String
+                    name == null || (availablePresets.none { it.name == name } &&
+                        readRecord(name, records["profile:$name"]) == null)
+                }
+                else -> false
+            }
+        }
+    }
+
+    fun select(name: String) = synchronized(mutationLock) {
+        require(presets.any { it.name == name } || profile(name) != null)
         prefs.edit().putString("active", name).apply()
     }
 
     fun isCustom(name: String) =
-        profiles().any { it.name == name } && presets.none { it.name == name }
+        profile(name) != null && presets.none { it.name == name }
 
     fun original(name: String): KeyboardTheme? =
-        prefs.getString("original:$name", null)?.let { runCatching { decode(it) }.getOrNull() }
+        readRecord(name, readString("original:$name"))
 
-    fun duplicate(source: KeyboardTheme, name: String, activate: Boolean = true) {
-        require(profiles().none { it.name.equals(name, true) } && name.isNotBlank())
-        val copy = source.copy(name = name)
-        prefs.edit().putString("original:$name", encode(copy)).apply()
-        save(copy, activate)
-    }
+    fun duplicate(source: KeyboardTheme, name: String, activate: Boolean = true) =
+        create(source.copy(name = name), source, activate)
 
-    fun rename(oldName: String, newName: String) {
-        require(
-            isCustom(oldName) &&
-                newName.isNotBlank() &&
-                profiles().none { it.name != oldName && it.name.equals(newName, true) }
-        )
-        if (oldName == newName) return
-        val theme = profiles().first { it.name == oldName }.copy(name = newName)
-        val original = (original(oldName) ?: theme).copy(name = newName)
+    /**
+     * Create the edited profile and its immutable reset baseline together. One edit means
+     * neither an intermediate unedited profile nor an orphaned baseline is published.
+     * Like other theme changes, apply() persists asynchronously.
+     */
+    fun create(theme: KeyboardTheme, baseline: KeyboardTheme, activate: Boolean = true) =
+        synchronized(mutationLock) {
+            require(isNameAvailable(theme.name, excluding = null))
+            // Encode both before opening the edit to keep validation failures mutation-free.
+            val profileJson = encode(theme)
+            val baselineJson = encode(baseline.copy(name = theme.name))
+            prefs.edit()
+                .putString("original:${theme.name}", baselineJson)
+                .putString("profile:${theme.name}", profileJson)
+                .also { if (activate) it.putString("active", theme.name) }
+                .apply()
+        }
+
+    fun rename(oldName: String, newName: String) = synchronized(mutationLock) {
+        require(isCustom(oldName))
+        if (oldName == newName) return@synchronized
+        require(isNameAvailable(newName, excluding = oldName))
+        val current = checkNotNull(profile(oldName))
+        val original = original(oldName)
+        check(original != null || !prefs.contains("original:$oldName"))
         val editor =
             prefs
                 .edit()
                 .remove("profile:$oldName")
                 .remove("original:$oldName")
-                .putString("profile:$newName", encode(theme))
-                .putString("original:$newName", encode(original))
-        if (active().name == oldName) editor.putString("active", newName)
+                .putString("profile:$newName", encode(current.copy(name = newName)))
+                .putString("original:$newName", encode((original ?: current).copy(name = newName)))
+        if (readString("active") == oldName) editor.putString("active", newName)
         editor.apply()
     }
 
-    fun save(theme: KeyboardTheme, activate: Boolean = true) {
+    fun save(theme: KeyboardTheme, activate: Boolean = true) = synchronized(mutationLock) {
         require(theme.name.isNotBlank() && presets.none { it.name == theme.name })
-        val editor = prefs.edit()
-        if (!prefs.contains("original:${theme.name}")) {
-            val baseline = profiles().firstOrNull { it.name == theme.name } ?: theme
-            editor.putString("original:${theme.name}", encode(baseline))
+        val name = theme.name
+        val current = profile(name)
+        if (current == null) {
+            check(!prefs.contains("profile:$name") && !prefs.contains("original:$name"))
+            create(theme, theme, activate)
+            return@synchronized
         }
-        editor.putString("profile:${theme.name}", encode(theme))
-        if (activate) editor.putString("active", theme.name)
+        val original = original(name)
+        check(original != null || !prefs.contains("original:$name"))
+        val editor = prefs.edit()
+        if (original == null) {
+            // Legacy custom profiles had no baseline; preserve the pre-edit appearance.
+            editor.putString("original:$name", encode(current))
+        }
+        editor.putString("profile:$name", encode(theme))
+        if (activate) editor.putString("active", name)
         editor.apply()
     }
 
-    fun delete(name: String) {
-        if (presets.any { it.name == name }) return
+    fun delete(name: String) = synchronized(mutationLock) {
+        if (presets.any { it.name == name }) return@synchronized
         val editor = prefs.edit().remove("profile:$name").remove("original:$name")
-        if (active().name == name) editor.putString("active", presets.first().name)
+        if (readString("active") == name) editor.putString("active", allPresets.first().name)
         editor.apply()
+    }
+
+    // All ThemeStore instances share the same process's preferences and name space.
+    private companion object {
+        val mutationLock = Any()
     }
 
     internal fun encode(t: KeyboardTheme) =

@@ -202,6 +202,7 @@ class ThemeManagerActivity : Activity() {
         frame()
         header(getString(R.string.appearance_profiles), getString(R.string.theme_library_subtitle))
         scrollBody()
+        if (store.hasStorageIssue()) body.addView(text(getString(R.string.theme_storage_warning), 14f))
         body.addView(action(getString(R.string.theme_create_custom_profile)) { duplicate(store.active(), true) })
         body.addView(action(getString(R.string.theme_randomize_appearance)) { quickRandomize() })
         section(getString(R.string.theme_custom_profiles))
@@ -255,7 +256,11 @@ class ThemeManagerActivity : Activity() {
             .setItems(actions.map { getString(it.labelRes) }.toTypedArray()) { _, index ->
                 when (actions[index]) {
                     ProfileAction.ACTIVATE -> {
-                        store.select(theme.name)
+                        try {
+                            store.select(theme.name)
+                        } catch (_: IllegalArgumentException) {
+                            Toast.makeText(this, getString(R.string.theme_storage_error), Toast.LENGTH_LONG).show()
+                        }
                         renderLibrary()
                     }
                     ProfileAction.EDIT -> edit(theme)
@@ -282,14 +287,9 @@ class ThemeManagerActivity : Activity() {
     }
 
     private fun duplicate(theme: KeyboardTheme, edit: Boolean) {
-        val names = store.profiles().map { it.name.lowercase() }.toSet()
-        var name = "${theme.name} custom"
-        var i = 2
-        while (name.lowercase() in names) {
-            name = "${theme.name} custom ${i++}"
-        }
+        val name = uniqueName("${theme.name} custom")
         nameDialog(getString(R.string.theme_new_custom_profile), name) {
-            require(it.isNotBlank() && store.profiles().none { profile -> profile.name.equals(it, true) })
+            require(store.isNameAvailable(it))
             if (edit) {
                 val copy = theme.copy(name = it)
                 edit(copy, isNew = true)
@@ -317,9 +317,14 @@ class ThemeManagerActivity : Activity() {
         dialog.show()
         styleDialog(dialog)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            runCatching { apply(input.text.toString().trim()) }
-                .onSuccess { dialog.dismiss() }
-                .onFailure { input.error = getString(R.string.theme_enter_a_unique_nonempty_profile_name) }
+            try {
+                apply(input.text.toString().trim())
+                dialog.dismiss()
+            } catch (_: IllegalArgumentException) {
+                input.error = getString(R.string.theme_enter_a_unique_nonempty_profile_name)
+            } catch (_: IllegalStateException) {
+                input.error = getString(R.string.theme_storage_error)
+            }
         }
     }
 
@@ -593,10 +598,9 @@ class ThemeManagerActivity : Activity() {
     }
 
     private fun uniqueName(base: String): String {
-        val names = store.profiles().map { it.name.lowercase() }.toSet()
         var candidate = base
         var suffix = 2
-        while (candidate.lowercase() in names) candidate = "$base ${suffix++}"
+        while (!store.isNameAvailable(candidate)) candidate = "$base ${suffix++}"
         return candidate
     }
 
@@ -628,9 +632,8 @@ class ThemeManagerActivity : Activity() {
         val current = draft ?: return
         val proposed = if (newDraft) current.name else uniqueName("${current.name} custom")
         nameDialog(getString(R.string.theme_save_as_new_profile), proposed) { name ->
-            require(name.isNotBlank() && store.profiles().none { it.name.equals(name, true) })
-            store.duplicate(baseline ?: current, name, activate = false)
-            store.save(current.copy(name = name), activate = false)
+            require(store.isNameAvailable(name))
+            store.create(current.copy(name = name), baseline ?: current, activate = false)
             renderLibrary()
         }
     }
@@ -692,15 +695,21 @@ class ThemeManagerActivity : Activity() {
     private fun saveDraft(activate: Boolean) {
         val current = draft ?: return
         if (newDraft) {
-            if (store.profiles().any { it.name.equals(current.name, true) }) {
+            if (!store.isNameAvailable(current.name)) {
                 Toast.makeText(this, getString(R.string.theme_that_profile_name_is_already_in_use), Toast.LENGTH_SHORT).show()
                 return
             }
-            // Retain the untouched origin for Reset; neither write occurs before explicit Save.
-            store.duplicate(baseline ?: current, current.name, activate = false)
         }
-        store.save(current, activate)
-        renderLibrary()
+        // Save the draft and its untouched reset baseline in one storage edit, only on confirmation.
+        try {
+            if (newDraft) store.create(current, baseline ?: current, activate)
+            else store.save(current, activate)
+            renderLibrary()
+        } catch (_: IllegalStateException) {
+            Toast.makeText(this, getString(R.string.theme_storage_error), Toast.LENGTH_LONG).show()
+        } catch (_: IllegalArgumentException) {
+            Toast.makeText(this, getString(R.string.theme_that_profile_name_is_already_in_use), Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun editAppearance(change: (AppearanceProfile) -> AppearanceProfile) {
