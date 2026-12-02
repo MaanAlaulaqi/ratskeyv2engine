@@ -70,6 +70,21 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("font-$candidateId")
             ui.requireControl(FontCatalog.label(keyId) + "  ›")
             ui.screenshot("font-$keyId")
+            ui.click("Default (all languages)", scroll = "ScrollView")
+            ui.click("العربية", scroll = "ListView")
+            ui.click(FontCatalog.label(keyId) + "  ›", scroll = "ScrollView")
+            ui.click("Cairo · ", prefix = true, scroll = "ListView")
+            ui.requireControl("Cairo  ›")
+            ui.requireControl("Use default key font") { it.isEnabled }
+            ui.requireControl("Use default candidate font") { !it.isEnabled }
+            ui.click("Use default key font", scroll = "ScrollView")
+            ui.requireControl("Use default key font") { !it.isEnabled }
+            ui.click(FontCatalog.label(keyId) + "  ›", scroll = "ScrollView")
+            ui.click("Amiri · ", prefix = true, scroll = "ListView")
+            ui.screenshot("arabic-language-font")
+            ui.click("العربية", scroll = "ScrollView")
+            ui.click("Default (all languages)", scroll = "ListView")
+            ui.requireControl(FontCatalog.label(keyId) + "  ›")
             ui.requireControl("Glow on key labels") { it.isCheckable }
             if (!active.appearance.textGlow.keys) ui.click("Glow on key labels", scroll = "ScrollView")
             if (!active.appearance.textGlow.hints) ui.click("Glow on secondary hints", scroll = "ScrollView")
@@ -101,6 +116,10 @@ internal object PersonalizationEditorAudit {
             val appearance = stored.appearance
             check(appearance.keyFont.id == keyId) { "Key font not saved: ${appearance.keyFont}" }
             check(appearance.candidateFont.id == candidateId) { "Candidate font not saved: ${appearance.candidateFont}" }
+            check(appearance.languageFonts["ar"]?.keyFont?.id == "amiri")
+            check(appearance.languageFonts["ar"]?.candidateFont == null)
+            check(appearance.keyFontFor("en").id == keyId)
+            report.appendLine("PASS language-specific font editor inheritance, reset, Arabic preview and persistent override")
             check(appearance.keys.radiusDp == 9f) { "Key radius not saved: ${appearance.keys.radiusDp}" }
             check(appearance.firstTrail.style == TrailStyle.NEON)
             check(appearance.secondTrail.style == TrailStyle.EMOJI)

@@ -326,4 +326,9 @@
     <string name="typography_toolbar_labels">"تسميات شريط الأدوات"</string>
     <string name="typography_value">"%1$s · %2$d sp"</string>
     <string name="typography_word_suggestions">"اقتراحات الكلمات"</string>
+    <string name="theme_font_language">"لغة الخط"</string>
+    <string name="theme_font_default_all">"افتراضي (جميع اللغات)"</string>
+    <string name="theme_font_scope_note">"اختر لغة كتابة لتخصيص خطوطها بشكل مستقل. تبقى إعدادات المظهر الأخرى مشتركة ضمن هذا الملف الشخصي."</string>
+    <string name="theme_use_default_key_font">"استخدام خط المفاتيح الافتراضي"</string>
+    <string name="theme_use_default_candidate_font">"استخدام خط الاقتراحات الافتراضي"</string>
 </resources>

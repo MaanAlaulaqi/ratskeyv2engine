@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /** Versioned nested appearance fields. Legacy themes without this member inherit global settings. */
 internal object AppearanceProfileJson {
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     fun encode(raw: AppearanceProfile): JSONObject {
         val p = raw.normalized()
@@ -20,6 +20,14 @@ internal object AppearanceProfileJson {
             }
             put("keyFont", encodeFont(p.keyFont))
             put("candidateFont", encodeFont(p.candidateFont))
+            if (p.languageFonts.isNotEmpty()) put("languageFonts", JSONObject().apply {
+                p.languageFonts.toSortedMap().forEach { (code, override) ->
+                    put(code, JSONObject().apply {
+                        override.keyFont?.let { put("keyFont", encodeFont(it)) }
+                        override.candidateFont?.let { put("candidateFont", encodeFont(it)) }
+                    })
+                }
+            })
             put("keys", JSONObject().apply {
                 put("radiusDp", p.keys.radiusDp.toDouble())
                 put("gapDp", p.keys.gapDp.toDouble())
@@ -54,6 +62,7 @@ internal object AppearanceProfileJson {
             },
             keyFont = decodeFont(json.optJSONObject("keyFont"), defaults.keyFont),
             candidateFont = decodeFont(json.optJSONObject("candidateFont"), defaults.candidateFont),
+            languageFonts = decodeLanguageFonts(json.optJSONObject("languageFonts")),
             keys = json.optJSONObject("keys")?.let { k ->
                 KeyAppearance(k.float("radiusDp", 5f), k.float("gapDp", 1.5f), k.float("borderDp", .7f))
             } ?: defaults.keys,
@@ -72,6 +81,18 @@ internal object AppearanceProfileJson {
                 )
             } ?: defaults.textGlow,
         ).normalized()
+    }
+
+    private fun decodeLanguageFonts(json: JSONObject?): Map<String, LanguageFontOverride> {
+        if (json == null) return emptyMap()
+        return json.keys().asSequence().filter(::validFontLanguage).mapNotNull { code ->
+            val item = json.optJSONObject(code) ?: return@mapNotNull null
+            fun role(key: String): FontChoice? = item.optJSONObject(key)?.let {
+                if (it.optString("id").isBlank()) null else decodeFont(it, FontChoice())
+            }
+            val override = LanguageFontOverride(role("keyFont"), role("candidateFont"))
+            if (override.empty) null else code to override
+        }.take(MAX_FONT_LANGUAGES).toMap()
     }
 
     private fun encodeFont(f: FontChoice) = JSONObject().apply {

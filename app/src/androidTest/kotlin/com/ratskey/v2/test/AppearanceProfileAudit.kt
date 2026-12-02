@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import com.ratskey.v2.data.AppearanceProfile
 import com.ratskey.v2.data.FontChoice
+import com.ratskey.v2.data.LanguageFontOverride
+import com.ratskey.v2.data.forTypingLanguage
 import com.ratskey.v2.data.KeyAppearance
 import com.ratskey.v2.data.KeyboardTheme
 import com.ratskey.v2.data.ProfileTypography
@@ -29,6 +31,8 @@ internal object AppearanceProfileAudit {
             typography = ProfileTypography(39, 13, 19, 17),
             keyFont = FontChoice("courier-prime", 650),
             candidateFont = FontChoice("noto-sans", 500),
+            languageFonts = mapOf("ar" to LanguageFontOverride(FontChoice("amiri"), FontChoice("cairo", 500)),
+                "en" to LanguageFontOverride(candidateFont = FontChoice("courier-prime"))),
             keys = KeyAppearance(12f, 2.25f, 1.5f),
             density = SymbolDensity.COMFORTABLE,
             firstTrail = TrailSettings(TrailStyle.EMOJI, 0xff9a50bb.toInt(),
@@ -42,6 +46,13 @@ internal object AppearanceProfileAudit {
         )
         val theme = base.copy(appearance = appearance)
         check(store.decode(store.encode(theme)) == theme)
+        val v1 = JSONObject(store.encode(theme)).apply {
+            getJSONObject("appearance").apply { put("version", 1); remove("languageFonts") }
+        }
+        check(store.decode(v1.toString()).appearance == appearance.copy(languageFonts = emptyMap()))
+        check(theme.forTypingLanguage("ar").appearance.keyFont == FontChoice("amiri"))
+        check(theme.forTypingLanguage("en").appearance.keyFont == appearance.keyFont)
+        check(theme.forTypingLanguage("de").appearance.candidateFont == appearance.candidateFont)
         val legacy = JSONObject(store.encode(theme)).apply { remove("appearance") }
         check(store.decode(legacy.toString()) == base)
         val malformed = JSONObject(store.encode(theme)).apply {

@@ -16,6 +16,8 @@ import android.widget.*
 import com.ratskey.v2.data.*
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.LayoutRepository
+import com.ratskey.v2.layout.Language
+import com.ratskey.v2.layout.LayoutPreference
 import com.ratskey.v2.layout.PositionedKey
 import kotlin.math.roundToInt
 
@@ -31,6 +33,8 @@ class ThemeManagerActivity : Activity() {
     private var mode = 0
     private var role = 0
     private var controlGroup = 0
+    private var fontScopeLanguage: String? = null
+    private val previewLayouts by lazy { LayoutRepository(this) }
     private var finger = 0
     private var newDraft = false
     private var beforeRandomize: KeyboardTheme? = null
@@ -149,6 +153,7 @@ class ThemeManagerActivity : Activity() {
             baseline = state?.getString("baseline")?.let { runCatching { store.decode(it) }.getOrNull() }
                 ?: store.original(restored.name) ?: restored
             controlGroup = (state?.getInt("controlGroup") ?: 0).coerceIn(0, groupTitles.lastIndex)
+            fontScopeLanguage = state?.getString("fontScopeLanguage")?.takeIf { code -> previewLayouts.languages.any { it.code == code } }
             finger = (state?.getInt("finger") ?: 0).coerceIn(0, 1)
             mode = (state?.getInt("mode") ?: 0).coerceIn(0, 3)
             role = (state?.getInt("role") ?: 0).coerceIn(0, roles.lastIndex)
@@ -166,6 +171,7 @@ class ThemeManagerActivity : Activity() {
         baseline?.let { outState.putString("baseline", store.encode(it)) }
         outState.putBoolean("newDraft", newDraft)
         outState.putInt("controlGroup", controlGroup)
+        outState.putString("fontScopeLanguage", fontScopeLanguage)
         outState.putInt("finger", finger)
         outState.putInt("mode", mode)
         outState.putInt("role", role)
@@ -323,6 +329,7 @@ class ThemeManagerActivity : Activity() {
         newDraft = isNew
         baseline = if (isNew) theme else store.original(theme.name) ?: theme
         controlGroup = 0
+        fontScopeLanguage = null
         finger = 0
         role = 0
         mode = 0
@@ -416,7 +423,7 @@ class ThemeManagerActivity : Activity() {
             )
         }
         root.addView(tabs)
-        val layouts = LayoutRepository(this)
+        val layouts = previewLayouts
         keyboard =
             GestureKeyboardView(
                     this,
@@ -436,21 +443,10 @@ class ThemeManagerActivity : Activity() {
                     },
                     previewHeightDp = 150,
                 )
-                .apply {
-                    val state =
-                        KeyboardSelection(
-                                getSharedPreferences("keyboard_preferences", MODE_PRIVATE),
-                                layouts,
-                            )
-                            .current()
-                    val (display, alpha) = layouts.names(state.language, state.layout)
-                    showLayout(display, alpha)
-                    theme = draft!!
-                    typography = KeyboardTypography.read(prefs, draft!!.appearance.typography)
-                }
         root.addView(keyboard, LinearLayout.LayoutParams(-1, dp(150)))
         sample = ThemeSampleView(this, draft!!).apply { visibility = View.GONE }
         root.addView(sample, LinearLayout.LayoutParams(-1, dp(150)))
+        refreshPreview()
         showPreview()
         val groups = row()
         val groupScroll = HorizontalScrollView(this).apply {
@@ -468,6 +464,7 @@ class ThemeManagerActivity : Activity() {
                 }
                 if (controlGroup in 1..3 || controlGroup == randomizeGroup) mode = 0
                 if (controlGroup == 4) mode = 1
+                refreshPreview()
                 showPreview()
                 renderControls()
             }.apply {
@@ -512,9 +509,15 @@ class ThemeManagerActivity : Activity() {
     }
 
     private fun refreshPreview() {
-        keyboard?.theme = draft!!
-        keyboard?.typography = KeyboardTypography.read(prefs, draft!!.appearance.typography)
-        sample?.theme = draft!!
+        val active = KeyboardSelection(prefs, previewLayouts).current()
+        val language = if (controlGroup == 1) fontScopeLanguage?.let(previewLayouts::language) ?: active.language else active.language
+        val layout = LayoutPreference.resolve(language.latin, prefs.getString(LayoutPreference.key(language.code), null))
+        val visual = if (controlGroup == 1 && fontScopeLanguage == null) draft!! else draft!!.forTypingLanguage(language.code)
+        val (display, alpha) = previewLayouts.names(language, layout)
+        keyboard?.theme = visual
+        keyboard?.typography = KeyboardTypography.read(prefs, visual.appearance.typography)
+        keyboard?.showLayout(display, alpha)
+        sample?.theme = visual
         sample?.invalidate()
     }
 
@@ -608,6 +611,7 @@ class ThemeManagerActivity : Activity() {
         finger = 0
         mode = 0
         controlGroup = randomizeGroup
+        fontScopeLanguage = null
         rollRandomize()
         renderEditor()
     }
@@ -715,28 +719,29 @@ class ThemeManagerActivity : Activity() {
             .setNegativeButton(getString(R.string.action_cancel), null).show().also(::styleDialog)
     }
 
-    private fun fontControl(title: String, choice: FontChoice, update: (FontChoice) -> Unit) {
+    private fun fontControl(title: String, choice: FontChoice, language: Language?, update: (FontChoice) -> Unit) {
         section(title)
-        val face = fonts.resolve(choice)
-        val specimen = if (FontCatalog.find(choice.id)?.supportsArabic == true) "سلام · Aa · 123" else "Aa · typewriter · 123"
-        body.addView(text(specimen, 24f).apply { typeface = face })
+        val specimen = if (language?.rtl == true) "سلام · ١٢٣" else if (language == null && FontCatalog.find(choice.id)?.supportsArabic == true) "سلام · Aa · 123" else "Aa · typewriter · 123"
+        body.addView(text(specimen, 24f).apply { typeface = fonts.resolveForText(choice, specimen) })
         body.addView(action("${fontLabel(choice.id)}  ›") {
-            val ids = FontCatalog.ids
+            val ids = if (language == null) FontCatalog.ids else listOf(FontChoice.SYSTEM) +
+                FontCatalog.entries.filter { if (language.rtl) it.supportsArabic else it.supportsLatin }.map { it.id }
+            val options = if (choice.id in FontCatalog.ids && choice.id !in ids) ids + choice.id else ids
             // List adapter creates only a small window of sample views rather than loading the full catalog.
-            val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_single_choice, ids) {
+            val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_single_choice, options) {
                 override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                     val item = super.getView(position, convertView, parent) as TextView
                     val id = getItem(position) ?: FontChoice.SYSTEM
-                    val specimen = if (FontCatalog.find(id)?.supportsArabic == true) "سلام · Aa 123" else "Aa 123"
+                    val specimen = if (language?.rtl == true) "سلام · ١٢٣" else if (language == null && FontCatalog.find(id)?.supportsArabic == true) "سلام · Aa 123" else "Aa 123"
                     item.text = "${fontLabel(id)} · $specimen"
-                    item.typeface = fonts.resolve(FontChoice(id, 400))
+                    item.typeface = fonts.resolveForText(FontChoice(id, 400), specimen)
                     item.setTextColor(chrome.primaryText)
                     return item
                 }
             }
             AlertDialog.Builder(this).setTitle(title)
-                .setSingleChoiceItems(adapter, ids.indexOf(choice.id)) { dialog, index ->
-                    val id = ids[index]
+                .setSingleChoiceItems(adapter, options.indexOf(choice.id)) { dialog, index ->
+                    val id = options[index]
                     val weight = FontCatalog.find(id)?.supportedWeight(choice.weight) ?: choice.weight
                     update(FontChoice(id, weight))
                     dialog.dismiss()
@@ -753,12 +758,50 @@ class ThemeManagerActivity : Activity() {
 
     private fun renderFonts() {
         val appearance = draft!!.appearance
-        fontControl(getString(R.string.theme_key_label_font), appearance.keyFont) { choice ->
-            editAppearance { it.copy(keyFont = choice) }
+        val scope = fontScopeLanguage
+        val language = scope?.let(previewLayouts::language)
+        val defaultLabel = getString(R.string.theme_font_default_all)
+        fun scopeLabel(code: String?) = code?.let { previewLayouts.language(it).name } ?: defaultLabel
+        section(getString(R.string.theme_font_language))
+        body.addView(action(scopeLabel(scope)) {
+            choose(getString(R.string.theme_font_language), listOf<String?>(null) + previewLayouts.languages.map { it.code },
+                ::scopeLabel, scope) { selected ->
+                fontScopeLanguage = selected
+                refreshPreview()
+            }
+        })
+        body.addView(text(getString(R.string.theme_font_scope_note), 14f))
+        fun role(title: String, isKey: Boolean) {
+            val override = scope?.let { appearance.languageFonts[it] }
+            val explicit = if (isKey) override?.keyFont else override?.candidateFont
+            val base = if (isKey) appearance.keyFont else appearance.candidateFont
+            var reset: Button? = null
+            fontControl(title, explicit ?: base, language) { choice ->
+                editAppearance { current ->
+                    if (scope == null) {
+                        if (isKey) current.copy(keyFont = choice) else current.copy(candidateFont = choice)
+                    } else {
+                        val currentOverride = current.languageFonts[scope] ?: LanguageFontOverride()
+                        current.withLanguageFonts(scope, if (isKey) currentOverride.copy(keyFont = choice)
+                            else currentOverride.copy(candidateFont = choice))
+                    }
+                }
+                reset?.apply { isEnabled = true; alpha = 1f }
+            }
+            if (scope != null) {
+                reset = action(getString(if (isKey) R.string.theme_use_default_key_font else R.string.theme_use_default_candidate_font)) {
+                    editAppearance { current ->
+                        val existing = current.languageFonts[scope] ?: LanguageFontOverride()
+                        current.withLanguageFonts(scope, if (isKey) existing.copy(keyFont = null)
+                            else existing.copy(candidateFont = null))
+                    }
+                    renderControls()
+                }.apply { isEnabled = explicit != null; alpha = if (isEnabled) 1f else .5f }
+                body.addView(reset)
+            }
         }
-        fontControl(getString(R.string.theme_candidate_and_toolbar_font), appearance.candidateFont) { choice ->
-            editAppearance { it.copy(candidateFont = choice) }
-        }
+        role(getString(R.string.theme_key_label_font), true)
+        role(getString(R.string.theme_candidate_and_toolbar_font), false)
         renderTextGlow()
         section(getString(R.string.theme_typography_size))
         val inherited = appearance.typography == null

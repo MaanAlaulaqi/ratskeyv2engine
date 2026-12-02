@@ -48,6 +48,22 @@ class AppearanceRandomizerTest {
         assertEquals(source, AppearanceRandomizer.randomize(source, AppearanceCategory.entries.toSet(), Random(9)))
     }
 
+    @Test fun languageOverridesRespectFontLockAndScriptWithoutCreatingNewOverrides() {
+        val original = source.copy(appearance = source.appearance
+            .withLanguageFonts("ar", LanguageFontOverride(keyFont = FontChoice("amiri")))
+            .withLanguageFonts("en", LanguageFontOverride(candidateFont = FontChoice("courier-prime"))))
+        val locked = AppearanceRandomizer.randomize(original, setOf(AppearanceCategory.FONTS), Random(8))
+        assertEquals(original.appearance.languageFonts, locked.appearance.languageFonts)
+        for (seed in 0..49) {
+            val result = AppearanceRandomizer.randomize(original, random = Random(seed))
+            assertEquals(original.appearance.languageFonts.keys, result.appearance.languageFonts.keys)
+            assertNull(result.appearance.languageFonts.getValue("ar").candidateFont)
+            assertNull(result.appearance.languageFonts.getValue("en").keyFont)
+            assertTrue(FontCatalog.find(result.appearance.keyFontFor("ar").id)!!.supportsArabic)
+            assertTrue(FontCatalog.find(result.appearance.candidateFontFor("en").id)!!.supportsLatin)
+        }
+    }
+
     @Test fun allGeneratedProfilesAreBoundedAndReadable() {
         val seenFonts = mutableSetOf<String>()
         val seenStyles = mutableSetOf<TrailStyle>()

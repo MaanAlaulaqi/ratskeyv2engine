@@ -13,6 +13,7 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.data.forTypingLanguage
 import com.ratskey.v2.data.AdaptiveWordStore
 import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.layout.KeyboardSelection
@@ -389,10 +390,11 @@ class SetupActivity : Activity() {
         layoutButton.alpha = if (state.language.latin) 1f else .6f
         val (display, alpha) = layouts.names(state.language, state.layout)
         preview.showLayout(display, alpha)
+        refreshTheme()
     }
 
     private fun refreshTheme() {
-        preview.theme = themes.active()
+        preview.theme = themes.active().forTypingLanguage(selection.current().language.code)
         preview.typography = KeyboardTypography.read(prefs, preview.theme.appearance.typography)
         themeButton.text = getString(R.string.settings_theme_profiles_value, themes.active().name)
     }

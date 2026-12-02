@@ -18,6 +18,7 @@ import com.ratskey.engine.WordCandidate
 import com.ratskey.v2.data.DictionaryRepository
 import com.ratskey.v2.data.AdaptiveWordStore
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.data.forTypingLanguage
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.Language
 import com.ratskey.v2.layout.LayoutRepository
@@ -427,7 +428,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 symbols == 2 -> "kbd_alt2"
                 else -> display
             }
-        keyboard.theme = themes.active()
+        keyboard.theme = themes.active().forTypingLanguage(language.code)
         root.background = ThemeSurface(keyboard.theme.deck, keyboard.theme.deckFill)
         refreshTypography()
         keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:${editorPolicy.webAddress}:$symbols:$searching")

@@ -327,4 +327,9 @@
     <string name="typography_toolbar_labels">"Toolbar labels"</string>
     <string name="typography_value">"%1$s · %2$d sp"</string>
     <string name="typography_word_suggestions">"Word suggestions"</string>
+    <string name="theme_font_language">"Font language"</string>
+    <string name="theme_font_default_all">"Default (all languages)"</string>
+    <string name="theme_font_scope_note">"Choose a typing language to override its fonts independently. Other appearance settings are shared within this profile."</string>
+    <string name="theme_use_default_key_font">"Use default key font"</string>
+    <string name="theme_use_default_candidate_font">"Use default candidate font"</string>
 </resources>
