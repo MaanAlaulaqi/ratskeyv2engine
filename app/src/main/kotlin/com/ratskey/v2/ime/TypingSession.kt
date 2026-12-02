@@ -134,6 +134,7 @@ class TypingSession(
             clearLedger()
         }
         typingPreferences = value
+        if (trackpad.active && !value.gestureAllowed(FieldGesture.TRACKPAD, policy)) trackpad.end()
         adaptive.setEnabled(value.adaptiveWordRanking)
         refreshFormatting()
         if (rankingChanged) {
@@ -430,7 +431,7 @@ class TypingSession(
      * recent symbol. An ended session or protected editor always rejects it.
      */
     fun insertSymbol(value: String): Boolean {
-        if (value.isEmpty() || policy.password) return false
+        if (value.isEmpty() || policy.password || policy.raw) return false
         val editorIdentity = identity ?: return false
         val editor = connection() ?: return false
         reconcileComposition()
@@ -439,7 +440,7 @@ class TypingSession(
             finishWord()
         }
         // Defensive recheck after observer callbacks during composition cleanup.
-        if (connection() !== editor || identity != editorIdentity || policy.password) return false
+        if (connection() !== editor || identity != editorIdentity || policy.password || policy.raw) return false
         return commitText(value)
     }
 
@@ -897,7 +898,8 @@ class TypingSession(
     /** URL suffixes are literal, even after a composing swipe word. */
     fun appendDomainSuffix(value: String) {
         run {
-            if (!policy.webAddress || value !in DomainSuffixes.values) return@run
+            if (!policy.webAddress || !typingPreferences.gestureAllowed(FieldGesture.DOMAIN_PICKER, policy) ||
+                value !in DomainSuffixes.values) return@run
             reconcileComposition()
             finishWord()
             commitText(value)
@@ -905,12 +907,13 @@ class TypingSession(
     }
 
     fun punctuation(value: Char) {
+        if (!typingPreferences.gestureAllowed(FieldGesture.PUNCTUATION, policy)) return
         reconcileComposition()
         insert(value.toString(), null)
     }
 
     fun deleteWord(bothSides: Boolean) {
-        if (!policy.editingGestures) return
+        if (!typingPreferences.gestureAllowed(FieldGesture.WORD_DELETE, policy)) return
         val editor = connection() ?: return
         finishWord()
         if (!editor.getSelectedText(0).isNullOrEmpty()) {
@@ -962,7 +965,7 @@ class TypingSession(
     }
 
     fun beginTrackpad(): Boolean {
-        if (policy.password) return false
+        if (!typingPreferences.gestureAllowed(FieldGesture.TRACKPAD, policy)) return false
         finishWord()
         return trackpad.begin()
     }
@@ -986,12 +989,16 @@ class TypingSession(
 
     private fun cursor(direction: Int) {
         finishWord()
-        recallOnCursorAck = true
+        recallOnCursorAck = recallEligible
         sendKey(if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
     }
 
     private fun enter() {
         finishWord(acceptSwipe = true)
+        if (policy.raw) {
+            sendKey(KeyEvent.KEYCODE_ENTER)
+            return
+        }
         val action = editorOptions and EditorInfo.IME_MASK_ACTION
         if (
             action != EditorInfo.IME_ACTION_NONE &&
@@ -1102,7 +1109,7 @@ class TypingSession(
     }
 
     fun copy(): Boolean {
-        if (policy.password) return false
+        if (policy.password || policy.raw) return false
         val editor = connection() ?: return false
         if (editor.getSelectedText(0).isNullOrEmpty()) return false
         return editor.performContextMenuAction(android.R.id.copy)

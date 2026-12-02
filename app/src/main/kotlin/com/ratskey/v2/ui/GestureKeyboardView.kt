@@ -57,6 +57,12 @@ class GestureKeyboardView(
 
         fun editingGesturesEnabled(): Boolean = false
 
+        fun punctuationGestureEnabled(): Boolean = editingGesturesEnabled()
+
+        fun resizeGestureEnabled(): Boolean = editingGesturesEnabled()
+
+        fun trackpadGestureEnabled(): Boolean = true
+
         fun punctuationLabel(value: Char): Char = value
 
         fun onPunctuation(value: Char) {}
@@ -690,9 +696,9 @@ class GestureKeyboardView(
         }
         val hold = Runnable {
             if (active[id] !== pointer || active.size != 1) return@Runnable
-            if (key.spec.code == 46 && events.editingGesturesEnabled()) {
+            if (key.spec.code == 46 && events.punctuationGestureEnabled()) {
                 // The field may override the hold (e.g. URL domain picker), while a
-                // quick directional period gesture still works in every non-password field.
+                // quick directional period gesture remains independent of word deletion.
                 if (events.onLongPress(key, capital)) {
                     pointer.consumed = true
                     session.discard(id)
@@ -702,7 +708,7 @@ class GestureKeyboardView(
                 pointer.consumed = true
                 events.onDeleteWord(false)
                 events.onFeedback(FeedbackEvent.HOLD)
-            } else if (key.spec.code == 32) {
+            } else if (key.spec.code == 32 && events.trackpadGestureEnabled()) {
                 pointer.consumed = true
                 session.discard(id)
                 if (
@@ -832,19 +838,19 @@ class GestureKeyboardView(
         pointer.hold?.let { removeCallbacks(it) }
         val x = event.getX(index)
         val y = event.getY(index)
-        if (!pointer.consumed && pointer.shortcutEligible && events.editingGesturesEnabled()) {
+        if (!pointer.consumed && pointer.shortcutEligible) {
             val dx = x - pointer.x
             val dy = y - pointer.y
             val unit = pointer.key.geometry.width / 2f
             when (pointer.key.spec.code) {
                 -5 ->
-                    if (EditingGestures.deletesWord(dx, dy, unit)) {
+                    if (events.editingGesturesEnabled() && EditingGestures.deletesWord(dx, dy, unit)) {
                         pointer.consumed = true
                         events.onDeleteWord(true)
-                    } else if (KeyboardHeightPolicy.isResizeDrag(dx, dy, unit) && events.onResizeKeyboard(dy)) {
+                    } else if (events.resizeGestureEnabled() && KeyboardHeightPolicy.isResizeDrag(dx, dy, unit) && events.onResizeKeyboard(dy)) {
                         pointer.consumed = true
                     }
-                46 -> {
+                46 -> if (events.punctuationGestureEnabled()) {
                     val value = EditingGestures.punctuation(dx, dy, unit)
                     if (pointer.punctuationPreview || value != '.') {
                         pointer.consumed = true

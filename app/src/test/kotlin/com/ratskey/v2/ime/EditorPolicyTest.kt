@@ -84,11 +84,15 @@ class EditorPolicyTest {
         }
     }
     @Test
-    fun rawAndUnknownEditorsAreNotPasswords() {
-        for (type in listOf(InputType.TYPE_NULL, 0x0000000f)) {
+    fun rawAndClasslessEditorsNeverComposeOrReadText() {
+        for (type in listOf(InputType.TYPE_NULL, 0x0000000f, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)) {
             val policy = EditorPolicy.from(type, 0)
             assertFalse(policy.password)
-            assertFalse(policy.literal)
+            assertTrue(policy.raw)
+            assertTrue(policy.literal)
+            assertFalse(policy.learning)
+            assertFalse(policy.suggestions)
+            assertFalse(policy.editingGestures)
         }
     }
 

@@ -34,6 +34,7 @@ class SwipeInstrumentation : Instrumentation() {
     private var personalizationCompactOnly = false
     private var adaptiveRankingAuditOnly = false
     private var dictionarySaveAuditOnly = false
+    private var rawEditorAuditOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -50,6 +51,7 @@ class SwipeInstrumentation : Instrumentation() {
         personalizationCompactOnly = arguments?.getString("personalizationCompactOnly") == "true"
         adaptiveRankingAuditOnly = arguments?.getString("adaptiveRankingAuditOnly") == "true"
         dictionarySaveAuditOnly = arguments?.getString("dictionarySaveAuditOnly") == "true"
+        rawEditorAuditOnly = arguments?.getString("rawEditorAuditOnly") == "true"
         start()
     }
 
@@ -66,6 +68,12 @@ class SwipeInstrumentation : Instrumentation() {
 
     override fun onStart() {
         try {
+            runOnMainSync { RawEditorAudit.run(targetContext) }
+            report.appendLine("PASS raw/classless editor direct literal commits and control keys without composing, reads, prediction or duplicate fallback")
+            if (rawEditorAuditOnly) {
+                finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
+                return
+            }
             if (dictionarySaveAuditOnly) {
                 runDictionarySaveAudit()
                 finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "\n$report") })
@@ -1809,7 +1817,7 @@ class SwipeInstrumentation : Instrumentation() {
                 activity.getSystemService(InputMethodManager::class.java)
                     .hideSoftInputFromWindow(activity.window.decorView.windowToken, 0)
                 fun find(view: android.view.View): android.widget.Button? {
-                    if (view is android.widget.Button && view.text.startsWith("Web address fields")) return view
+                    if (view is android.widget.Button && view.text.startsWith("Per text field type configuration")) return view
                     if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
                         find(view.getChildAt(i))?.let { return it }
                     }
@@ -1817,8 +1825,12 @@ class SwipeInstrumentation : Instrumentation() {
                 }
                 check(find(activity.window.decorView)?.performClick() == true)
             }
+            await("web field configuration item") {
+                nodes().firstOrNull { it.text?.toString() == "Web address fields" }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
             await("web settings shown") {
-                nodes().any { it.text?.toString() == "Web address fields" }
+                nodes().any { it.text?.toString() == "Space after swiped words" }
             }
         }
         fun toggle(label: String, expected: Boolean) {
@@ -1917,6 +1929,9 @@ class SwipeInstrumentation : Instrumentation() {
     private fun runFieldAudit(activity: SetupActivity, normal: EditText) {
         val input = android.text.InputType.TYPE_CLASS_TEXT
         val originalType = normal.inputType
+        val prefs = targetContext.getSharedPreferences("keyboard_preferences", 0)
+        val punctuationKey = com.ratskey.v2.ime.FieldGesture.PUNCTUATION.key(com.ratskey.v2.ime.FormattingContext.PASSWORD)
+        val originalPunctuation = prefs.all[punctuationKey] as? Boolean
         fun setField(variation: Int) {
             runOnMainSync {
                 normal.setText("")
@@ -1995,7 +2010,13 @@ class SwipeInstrumentation : Instrumentation() {
         }
         try {
             setField(android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
-            await("recognition ready in no-suggestions field") { findToolbarItem("☺ Emoji") != null }
+            waitForKeyboard()
+            try {
+                await("recognition ready in no-suggestions field") { findToolbarItem("☺ Emoji") != null }
+            } catch (failure: Throwable) {
+                screenshot("field-audit-readiness")
+                throw failure
+            }
             swipeCat()
             await("no-suggestions field recognizes cat") { text(normal) == "cat" }
             await("no-suggestions swipe alternatives") { findCandidate("cat") != null }
@@ -2046,6 +2067,7 @@ class SwipeInstrumentation : Instrumentation() {
             }
             report.appendLine("PASS URI, email and web-email retain swipes and word-delete; email uses punctuation wheel")
             report.appendLine("PASS URL domain chooser lists common endings and appends selected suffix without spacing")
+            prefs.edit().putBoolean(punctuationKey, true).commit()
             setField(android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
             await("password toolbar") { findToolbarItem("Paste") != null && findCandidate("Copy") == null }
             press('a'.code)
@@ -2059,6 +2081,15 @@ class SwipeInstrumentation : Instrumentation() {
             await("password only deletes a character") { text(normal) == "abc" }
             check(popupOption(".com") == null)
             report.appendLine("PASS true password remains literal, no word-delete, domain shortcut or copy")
+            setText("")
+            flick(46, hold = true)
+            await("password punctuation chooses literal comma") { text(normal) == "," }
+            prefs.edit().putBoolean(punctuationKey, false).commit()
+            setText("")
+            flick(46, hold = true)
+            await("disabled password punctuation falls back to literal period") { text(normal) == "." }
+            report.appendLine("PASS password period hold-and-swipe is independently configurable; no word-formatting changes")
+            prefs.edit().putBoolean(punctuationKey, true).commit()
             setField(android.text.InputType.TYPE_TEXT_VARIATION_NORMAL)
             await("normal toolbar") { findToolbarItem("☺ Emoji") != null }
             swipeCat()
@@ -2076,6 +2107,10 @@ class SwipeInstrumentation : Instrumentation() {
             await("ordinary punctuation wheel chooses comma") { text(normal) == "," }
             report.appendLine("PASS ordinary text restores recognition, suggestions and punctuation wheel after password")
         } finally {
+            val restore = prefs.edit()
+            if (originalPunctuation == null) restore.remove(punctuationKey)
+            else restore.putBoolean(punctuationKey, originalPunctuation)
+            restore.commit()
             runOnMainSync {
                 normal.setText("")
                 normal.setRawInputType(originalType)

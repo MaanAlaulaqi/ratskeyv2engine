@@ -59,8 +59,14 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             if (key == "key_sound" || key == "key_vibration") refreshFeedback()
             if (KeyboardHeightPolicy.isPreference(key) && ::keyboard.isInitialized)
                 keyboard.post { keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0) }
-            if (TypingPreferences.isPreference(key) && ::session.isInitialized)
-                session.updateTypingPreferences(TypingPreferences.read(prefs))
+            if (TypingPreferences.isPreference(key) && ::session.isInitialized) {
+                fieldPreferences = TypingPreferences.read(prefs)
+                session.updateTypingPreferences(fieldPreferences)
+                if (::keyboard.isInitialized) {
+                    if (!searching && keyboard.isTrackpadActive && !session.trackpadActive) keyboard.resetTouches()
+                    keyboard.invalidate()
+                }
+            }
             if (KeyboardTypography.isPreference(key) && ::keyboard.isInitialized) {
                 keyboard.post {
                     refreshTypography()
@@ -206,7 +212,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             } else if (keyboard.isTrackpadActive) keyboard.resetTouches()
         }
         val nextPolicy = EditorPolicy.from(attribute)
-        session.updateTypingPreferences(TypingPreferences.read(prefs))
+        fieldPreferences = TypingPreferences.read(prefs)
+        session.updateTypingPreferences(fieldPreferences)
         val next = selection.current()
         val nextLayout = next.layout
         val resumed =
@@ -217,7 +224,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         editorPolicy = nextPolicy
         if (!resumed) {
             closePicker(updateHostLanguage = false)
-            ui.beginEditor(!nextPolicy.password)
+            ui.beginEditor(!nextPolicy.password && !nextPolicy.raw)
             symbols = 0
             shift.reset()
             dismissPopup()
@@ -439,9 +446,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
     }
 
-    override fun sensitiveField() = editorPolicy.password
+    override fun sensitiveField() = editorPolicy.password || editorPolicy.raw
 
-    override fun editingGesturesEnabled() = (searching || editorPolicy.editingGestures) && symbols == 0
+    private var fieldPreferences = TypingPreferences()
+
+    private fun fieldGesture(gesture: FieldGesture): Boolean =
+        searching || fieldPreferences.gestureAllowed(gesture, editorPolicy)
+
+    override fun editingGesturesEnabled() = fieldGesture(FieldGesture.WORD_DELETE) && symbols == 0
+
+    override fun punctuationGestureEnabled() = fieldGesture(FieldGesture.PUNCTUATION) && symbols == 0
+
+    override fun resizeGestureEnabled() = (searching || editorPolicy.editingGestures) && symbols == 0
+
+    override fun trackpadGestureEnabled() = fieldGesture(FieldGesture.TRACKPAD)
 
     override fun punctuationLabel(value: Char): Char =
         if (language.code == "ar")
@@ -453,12 +471,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         else value
 
-    override fun onPunctuation(value: Char) { activeSession?.punctuation(punctuationLabel(value)) }
+    override fun onPunctuation(value: Char) { if (punctuationGestureEnabled()) activeSession?.punctuation(punctuationLabel(value)) }
 
     override fun onDeleteWord(bothSides: Boolean) { activeSession?.deleteWord(bothSides) }
 
     override fun onResizeKeyboard(dy: Float): Boolean {
-        if (editorPolicy.password || !::keyboard.isInitialized) return false
+        if (editorPolicy.password || editorPolicy.raw || !::keyboard.isInitialized) return false
         val key = keyboard.heightPreferenceKey()
         val step = KeyboardHeightPolicy.nextLevel(prefs.getInt(key, 0))
         keyboard.post {
@@ -490,7 +508,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onLongPress(key: PositionedKey, capital: Boolean): Boolean {
         return when (key.spec.code) {
             46 -> {
-                if (!searching && editorPolicy.webAddress) {
+                if (!searching && editorPolicy.webAddress && fieldGesture(FieldGesture.DOMAIN_PICKER)) {
                     alternateMenu(key, DomainSuffixes.values, capital = false, domains = true)
                     true
                 } else false
@@ -504,8 +522,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 true
             }
             10 -> {
-                if (!searching && !editorPolicy.password) openPicker("emotes")
-                !searching && !editorPolicy.password
+                if (!searching && !editorPolicy.password && !editorPolicy.raw) openPicker("emotes")
+                !searching && !editorPolicy.password && !editorPolicy.raw
             }
             else -> {
                 val alternates = alternateChoices(key)
@@ -520,7 +538,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     private fun alternateChoices(key: PositionedKey): List<String> {
         // The period's existing radial punctuation gesture takes precedence in ordinary text.
-        if (key.spec.code == 46 && editingGesturesEnabled()) return emptyList()
+        if (key.spec.code == 46 && (punctuationGestureEnabled() || (!searching && editorPolicy.webAddress && fieldGesture(FieldGesture.DOMAIN_PICKER)))) return emptyList()
         return KeyAlternates.choices(
             key.spec.code,
             key.spec.codes.drop(1),
@@ -530,7 +548,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun secondaryHint(key: PositionedKey, capital: Boolean): String? =
-        if (key.spec.code == 46 && !searching && editorPolicy.webAddress) ".com"
+        if (key.spec.code == 46 && !searching && editorPolicy.webAddress && fieldGesture(FieldGesture.DOMAIN_PICKER)) ".com"
         else alternateChoices(key).firstOrNull()?.let {
             KeyAlternates.label(KeyAlternates.output(it, capital))
         }
@@ -716,13 +734,13 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             displayBar.appearance(keyboard.theme, keyboard.typography)
             displayBar.renderTools(listOf(
                 buildList {
-                    if (!editorPolicy.password) {
+                    if (!editorPolicy.password && !editorPolicy.raw) {
                         add(KeyboardDisplayBar.Item("☺ Emoji", { openPicker("emoji") }))
                         add(KeyboardDisplayBar.Item("Copy", ::copyFromBar))
                     }
                     add(KeyboardDisplayBar.Item("Paste", ::pasteFromBar))
                 },
-                if (editorPolicy.password) emptyList() else listOf(
+                if (editorPolicy.password || editorPolicy.raw) emptyList() else listOf(
                     KeyboardDisplayBar.Item("Unicode", { openPicker("unicode") }),
                     KeyboardDisplayBar.Item("Emotes", { openPicker("emotes") }),
                 ),
@@ -883,7 +901,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     private fun openPicker(mode: String) {
-        if (!::root.isInitialized || editorPolicy.password) return
+        if (!::root.isInitialized || editorPolicy.password || editorPolicy.raw) return
         requestUi(UiEvent.OpenBrowser(SymbolSection.fromMode(mode)))
     }
 

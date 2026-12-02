@@ -73,4 +73,35 @@ class TypingPreferencesTest {
         assertTrue(TypingPreferences.isPreference(TypingPreferences.ADAPTIVE_RANKING_KEY))
         assertTrue(TypingPreferences.isPreference(TypingPreferences.ADAPTIVE_RESET_REVISION_KEY))
     }
+
+    @Test
+    fun gesturesAreIndependentAcrossFieldsAndCannotWeakenPrivacy() {
+        val normal = EditorPolicy.from(InputType.TYPE_CLASS_TEXT, 0)
+        val web = EditorPolicy.from(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, 0)
+        val password = EditorPolicy.from(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, 0)
+        val raw = EditorPolicy.from(InputType.TYPE_NULL, 0)
+        val defaults = TypingPreferences()
+        assertTrue(defaults.gestureAllowed(FieldGesture.PUNCTUATION, password))
+        assertFalse(defaults.gestureAllowed(FieldGesture.WORD_DELETE, password))
+        assertFalse(defaults.gestureAllowed(FieldGesture.TRACKPAD, password))
+        assertFalse(defaults.gestureAllowed(FieldGesture.WORD_DELETE, raw))
+        assertFalse(defaults.gestureAllowed(FieldGesture.TRACKPAD, raw))
+        assertTrue(defaults.gestureAllowed(FieldGesture.DOMAIN_PICKER, web))
+        assertFalse(defaults.gestureAllowed(FieldGesture.DOMAIN_PICKER, normal))
+        val custom = defaults.copy(fieldGestures = mapOf(
+            FieldGesture.PUNCTUATION.key(FormattingContext.PASSWORD) to false,
+            FieldGesture.WORD_DELETE.key(FormattingContext.PASSWORD) to true,
+            FieldGesture.TRACKPAD.key(FormattingContext.RAW) to true,
+            FieldGesture.TRACKPAD.key(FormattingContext.NORMAL) to false,
+            FieldGesture.DOMAIN_PICKER.key(FormattingContext.WEB) to false,
+        ))
+        assertFalse(custom.gestureAllowed(FieldGesture.PUNCTUATION, password))
+        assertFalse(custom.gestureAllowed(FieldGesture.WORD_DELETE, password))
+        assertFalse(custom.gestureAllowed(FieldGesture.TRACKPAD, raw))
+        assertTrue(custom.gestureAllowed(FieldGesture.PUNCTUATION, normal))
+        assertFalse(custom.gestureAllowed(FieldGesture.TRACKPAD, normal))
+        assertTrue(custom.gestureAllowed(FieldGesture.TRACKPAD, web))
+        assertFalse(custom.gestureAllowed(FieldGesture.DOMAIN_PICKER, web))
+        assertTrue(TypingPreferences.isPreference(FieldGesture.PUNCTUATION.key(FormattingContext.PASSWORD)))
+    }
 }

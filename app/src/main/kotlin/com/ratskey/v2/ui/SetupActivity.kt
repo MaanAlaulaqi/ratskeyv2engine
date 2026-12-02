@@ -12,6 +12,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.ratskey.v2.data.ThemeStore
 import com.ratskey.v2.data.AdaptiveWordStore
+import com.ratskey.v2.ime.FieldGesture
 import com.ratskey.v2.ime.FormattingContext
 import com.ratskey.v2.ime.FormattingOption
 import com.ratskey.v2.ime.TypingPreferences
@@ -104,13 +105,6 @@ class SetupActivity : Activity() {
         input.addView(languageButton)
         input.addView(layoutButton)
         val typing = section("Typing")
-        FormattingOption.entries.forEach { option ->
-            typing.addView(preferenceSwitch(
-                option.key(FormattingContext.NORMAL),
-                option.label,
-                option.default(FormattingContext.NORMAL),
-            ))
-        }
         typing.addView(preferenceSwitch(
             TypingPreferences.ADAPTIVE_RANKING_KEY,
             "Adaptive word ranking",
@@ -125,8 +119,7 @@ class SetupActivity : Activity() {
         lateinit var resetRanking: Button
         resetRanking = button("Reset learned rankings") { confirmRankingReset(resetRanking) }
         typing.addView(resetRanking)
-        typing.addView(button("Web address fields  ›") { showAddressFormatting(FormattingContext.WEB) })
-        typing.addView(button("Email address fields  ›") { showAddressFormatting(FormattingContext.EMAIL) })
+        typing.addView(button("Per text field type configuration  ›") { showFieldConfiguration() })
         val feedback = section("Feedback")
         feedback.addView(preferenceSwitch("key_sound", "Sound on keypress", false))
         feedback.addView(preferenceSwitch("key_vibration", "Vibrate on keypress and gestures", false))
@@ -319,30 +312,57 @@ class SetupActivity : Activity() {
             .show()
     }
 
-    private fun showAddressFormatting(context: FormattingContext) {
+    private fun showFieldConfiguration() {
+        val contexts = FormattingContext.entries
+        AlertDialog.Builder(this)
+            .setTitle("Per text field type configuration")
+            .setItems(contexts.map { it.title }.toTypedArray()) { _, item ->
+                showFieldOptions(contexts[item])
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showFieldOptions(context: FormattingContext) {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
         }
-        body.addView(TextView(this).apply {
-            text = if (context == FormattingContext.WEB)
-                "Turn on spacing for browser searches while keeping URL punctuation literal, if you prefer."
-            else "Choose which automatic formatting features to allow when typing email addresses."
-            textSize = 15f
-            setPadding(0, 0, 0, dp(10))
-        })
-        val switches = FormattingOption.entries.associateWith { option ->
-            Switch(this).apply {
-                text = option.label
-                isChecked = prefs.getBoolean(option.key(context), option.default(context))
-                minHeight = dp(52)
-            }.also { body.addView(it) }
+        fun note(value: String) {
+            body.addView(TextView(this).apply {
+                text = value
+                textSize = 14f
+                setPadding(0, dp(8), 0, dp(8))
+            })
         }
-        body.addView(TextView(this).apply {
-            text = "Password fields always stay literal. Website domain shortcuts never add an automatic space."
-            textSize = 13f
-            setPadding(0, dp(12), 0, 0)
+        note(when (context) {
+            FormattingContext.NORMAL -> "Choose automatic formatting and gestures for ordinary text."
+            FormattingContext.WEB -> "Choose formatting for browser searches and addresses. Website endings always attach without adding an automatic gap."
+            FormattingContext.EMAIL -> "Choose formatting for email address fields only."
+            FormattingContext.PASSWORD -> "Password input is always literal. Suggestions, word learning, word deletion and text trackpad access remain disabled."
+            FormattingContext.RAW -> "Terminal and other editors without a text input class use literal character commits and direct control keys. No word prediction, learning, surrounding text or text trackpad access."
+            FormattingContext.NUMBER, FormattingContext.PHONE -> "These fields always use literal input; choose which editing shortcuts to enable."
         })
+        val switches = mutableListOf<Triple<String, Boolean, Switch>>()
+        fun addToggle(key: String, label: String, default: Boolean) {
+            val toggle = Switch(this).apply {
+                text = label
+                isChecked = prefs.getBoolean(key, default)
+                minHeight = dp(52)
+            }
+            body.addView(toggle)
+            switches.add(Triple(key, default, toggle))
+        }
+        if (context.allowsFormatting) {
+            note("Automatic formatting")
+            FormattingOption.entries.forEach { option ->
+                addToggle(option.key(context), option.label, option.default(context))
+            }
+        }
+        note("Gestures")
+        FieldGesture.entries.filter { it.available(context) }.forEach { gesture ->
+            addToggle(gesture.key(context), gesture.label, gesture.default(context))
+        }
         val dialog = AlertDialog.Builder(this)
             .setTitle(context.title)
             .setView(ScrollView(this).apply { addView(body) })
@@ -350,13 +370,13 @@ class SetupActivity : Activity() {
             .setNeutralButton("Reset defaults", null)
             .setPositiveButton("Apply") { _, _ ->
                 val editor = prefs.edit()
-                switches.forEach { (option, toggle) -> editor.putBoolean(option.key(context), toggle.isChecked) }
+                switches.forEach { (key, _, toggle) -> editor.putBoolean(key, toggle.isChecked) }
                 editor.apply()
             }
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                switches.forEach { (option, toggle) -> toggle.isChecked = option.default(context) }
+                switches.forEach { (_, default, toggle) -> toggle.isChecked = default }
             }
         }
         dialog.show()
