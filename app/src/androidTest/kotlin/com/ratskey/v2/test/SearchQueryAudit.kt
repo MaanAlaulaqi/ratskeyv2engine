@@ -183,8 +183,9 @@ internal object SearchQueryAudit {
             query.selectTrackpad(true)
             check(query.moveTrackpad(-24f, 0f, 1f))
             query.endTrackpad()
-            check(queryConnection.snapshot().selectionStart == 1)
-            check(queryConnection.snapshot().selectionEnd == 3)
+            // Selection.start is the directional anchor, including backwards selections.
+            check(queryConnection.snapshot().selectionStart == 3)
+            check(queryConnection.snapshot().selectionEnd == 1)
             query.insertAlternate("X")
             check(queryConnection.text == "sXle")
             check(hostConnection.text == "before漢字. 🐈🙂")

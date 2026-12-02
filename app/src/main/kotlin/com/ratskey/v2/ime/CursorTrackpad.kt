@@ -12,6 +12,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.TextBoundsInfo
 import android.view.inputmethod.TextBoundsInfoResult
 import java.util.concurrent.Executor
+import kotlin.math.abs
 
 /**
  * Owns only one active drag. Selection is changed directly, never through navigation key events.
@@ -38,10 +39,15 @@ internal class CursorTrackpad(
     fun begin(): Boolean {
         end()
         val current = connection() ?: return false
-        val snapshot = snapshot(current) ?: return false
+        val snapshot = try { snapshot(current) } catch (_: RuntimeException) { null } ?: return false
+        if (connection() !== current) return false
         buffer = snapshot
         editor = current
-        if (Build.VERSION.SDK_INT >= 34) requestAnchor(current)
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Bounds are an optional optimization; an unsupported remote query must
+            // not cancel the bounded relative-motion fallback.
+            try { requestAnchor(current) } catch (_: RuntimeException) { }
+        }
         return true
     }
 
@@ -109,20 +115,41 @@ internal class CursorTrackpad(
         if (area.isEmpty || area.height() <= .2f) return
         requested = true
         val token = generation
-        current.requestTextBoundsInfo(area, executor) { result ->
-            if (
-                token != generation ||
-                    moved ||
-                    result.resultCode != TextBoundsInfoResult.CODE_SUCCESS
-            )
-                return@requestTextBoundsInfo
-            val bounds = result.textBoundsInfo ?: return@requestTextBoundsInfo
-            val matrix = Matrix().also(bounds::getMatrix)
-            val inverse = Matrix()
-            if (matrix.invert(inverse)) {
-                spatial = Spatial(bounds, inverse, area, point[0], point[1])
-                android.util.Log.d("RatsKeyTrackpad", "Spatial cursor bounds available")
+        try {
+            current.requestTextBoundsInfo(area, executor) { result ->
+                if (
+                    token != generation ||
+                        moved || connection() !== current ||
+                        result.resultCode != TextBoundsInfoResult.CODE_SUCCESS
+                )
+                    return@requestTextBoundsInfo
+                // This callback runs asynchronously; the request's try/catch does
+                // not protect geometry or segment access on a later main-loop turn.
+                try {
+                    val bounds = result.textBoundsInfo ?: return@requestTextBoundsInfo
+                    val matrix = Matrix().also(bounds::getMatrix)
+                    val inverse = Matrix()
+                    if (matrix.invert(inverse)) {
+                        val finder = bounds.lineSegmentFinder
+                        val starts = mutableListOf<Int>()
+                        val first = finder.previousStartBoundary(bounds.startIndex + 1)
+                        if (first >= 0) starts.add(first)
+                        var next = finder.nextStartBoundary(bounds.startIndex)
+                        while (next in 0 until bounds.endIndex) {
+                            if (starts.lastOrNull()?.let { next <= it } == true) break
+                            starts.add(next)
+                            next = finder.nextStartBoundary(next)
+                        }
+                        snapshot.addVisualLines(starts, bounds.startIndex, bounds.endIndex)
+                        spatial = Spatial(bounds, inverse, area, point[0], point[1])
+                    }
+                } catch (_: RuntimeException) {
+                    // Optional geometry must never interrupt relative tracking.
+                    spatial = null
+                }
             }
+        } catch (_: RuntimeException) {
+            // Keep relative cursor motion available if the editor rejects bounds.
         }
     }
 
@@ -135,26 +162,51 @@ internal class CursorTrackpad(
         if (dx == 0f && dy == 0f) return false
         val previous = snapshot.position
         val layout = spatial
-        val target =
-            if (Build.VERSION.SDK_INT >= 34 && layout != null) {
+        remainderX += dx
+        remainderY += dy
+        val horizontal = (remainderX / (12 * density)).toInt()
+        val vertical = (remainderY / (28 * density)).toInt()
+        if (Build.VERSION.SDK_INT >= 34 && layout != null) {
+            // A primarily vertical second-finger drag must advance by lines,
+            // not be trapped by a same-line spatial hit on a short/wrapped line.
+            if (selecting && abs(remainderY) > abs(remainderX) * 2f) {
+                if (vertical == 0) return false
                 moved = true
-                val position = layout.move(dx, dy)
-                if (position in snapshot.offset..snapshot.end) snapshot.jump(position) else previous
-            } else {
-                remainderX += dx
-                remainderY += dy
-                val horizontal = (remainderX / (12 * density)).toInt()
-                val vertical = (remainderY / (28 * density)).toInt()
-                remainderX -= horizontal * 12 * density
+                spatial = null
+                remainderX = 0f
                 remainderY -= vertical * 28 * density
-                if (horizontal != 0 || vertical != 0) moved = true
-                snapshot.move(horizontal, vertical)
+                return applyTarget(previous, snapshot.move(0, vertical))
             }
-        return applyTarget(previous, target)
+            moved = true
+            val position = layout.move(dx, dy)
+            val target = if (position != previous && position in snapshot.offset..snapshot.end) snapshot.jump(position) else previous
+            if (target != previous) {
+                remainderX = 0f
+                remainderY = 0f
+                return applyTarget(previous, target)
+            }
+            // Spatial hit testing can return the same offset when moving vertically
+            // into a short line, trailing whitespace, or past visible bounds.
+            if (vertical == 0) return false
+            spatial = null
+            remainderX = 0f
+            remainderY = 0f
+            return applyTarget(previous, snapshot.move(0, vertical))
+        }
+        remainderX -= horizontal * 12 * density
+        remainderY -= vertical * 28 * density
+        if (horizontal != 0 || vertical != 0) moved = true
+        return applyTarget(previous, snapshot.move(horizontal, vertical))
     }
 
     fun selectMode(active: Boolean) {
+        if (!this.active || connection() !== editor) return
+        if (selecting == active) return
         selecting = active
+        // A different finger owns the gesture now; do not inherit accumulated
+        // motion from the previous one.
+        remainderX = 0f
+        remainderY = 0f
         if (active && selectionAnchor == null) selectionAnchor = buffer?.position
     }
 
@@ -170,7 +222,7 @@ internal class CursorTrackpad(
         remainderX = 0f
         remainderY = 0f
         val previous = snapshot.position
-        return applyTarget(previous, snapshot.move(horizontal, vertical))
+        return applyTarget(previous, snapshot.edge(horizontal, vertical))
     }
 
     private fun applyTarget(previous: Int, target: Int): Boolean {
@@ -178,7 +230,9 @@ internal class CursorTrackpad(
         val anchor =
             if (selecting) selectionAnchor ?: previous.also { selectionAnchor = it }
             else target.also { selectionAnchor = null }
-        if (select(minOf(anchor, target), maxOf(anchor, target))) return true
+        // Android accepts directional ranges: anchor first, moving endpoint second.
+        // This keeps the active caret on the leading edge of a backwards selection.
+        if (select(anchor, target)) return true
         end()
         return false
     }

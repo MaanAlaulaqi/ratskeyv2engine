@@ -173,6 +173,9 @@ class GestureKeyboardView(
     private val finishedTrails = mutableListOf<FinishedTrail>()
     private var trailIndex = 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trackpadGridPaint = Paint()
+    private val trackpadGridClip = Path()
+    private val trackpadOverlay = RectF()
     private val labelMeasure = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fonts = FontRepository(context)
     private val labelBounds = Rect()
@@ -495,6 +498,32 @@ class GestureKeyboardView(
         return KeyText(TextVisual(text, labelMeasure.textSize, baseline, face), hint)
     }
 
+    private fun drawTrackpadGrid(canvas: Canvas, radius: Float) {
+        val phase = trackpad.gridPhase(reducedTrailMotion())
+        val spacing = (24 * density).coerceAtLeast(1f)
+        trackpadGridClip.reset()
+        trackpadGridClip.addRoundRect(trackpadOverlay, radius, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(trackpadGridClip)
+        // Filled, pixel-aligned 1px strips avoid fuzzy/doubled strokes on high-DPI screens.
+        trackpadGridPaint.color = theme.text
+        trackpadGridPaint.alpha = (Color.alpha(theme.text) * .19f).toInt()
+        var x = trackpadOverlay.left + phase.x * spacing
+        while (x <= trackpadOverlay.right) {
+            val pixel = x.toInt().toFloat()
+            canvas.drawRect(pixel, trackpadOverlay.top, pixel + 1f, trackpadOverlay.bottom, trackpadGridPaint)
+            x += spacing
+        }
+        var y = trackpadOverlay.top + phase.y * spacing
+        while (y <= trackpadOverlay.bottom) {
+            val pixel = y.toInt().toFloat()
+            canvas.drawRect(trackpadOverlay.left, pixel, trackpadOverlay.right, pixel + 1f, trackpadGridPaint)
+            y += spacing
+        }
+        canvas.restore()
+        if (phase.animating) postInvalidateOnAnimation()
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.deck)
         deckShader?.let {
@@ -507,15 +536,11 @@ class GestureKeyboardView(
         if (isTrackpadActive) {
             paint.style = Paint.Style.FILL
             paint.color = theme.function
-            canvas.drawRoundRect(
-                4 * density,
-                4 * density,
-                width - 4 * density,
-                height - 4 * density,
-                NativeUiTokens.trackpadOverlayCornerDp * density,
-                NativeUiTokens.trackpadOverlayCornerDp * density,
-                paint,
-            )
+            val inset = 4 * density
+            val radius = NativeUiTokens.trackpadOverlayCornerDp * density
+            trackpadOverlay.set(inset, inset, width - inset, height - inset)
+            canvas.drawRoundRect(trackpadOverlay, radius, radius, paint)
+            drawTrackpadGrid(canvas, radius)
             paint.color = theme.text
             paint.textAlign = Paint.Align.CENTER
             paint.typeface = Typeface.DEFAULT

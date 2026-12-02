@@ -5,8 +5,13 @@ internal class SelectionState {
     private var start = 0
     private var end = 0
     private var composingStart: Int? = null
-    private val expected = ArrayDeque<Pair<Int, Int>>()
-    private val recent = ArrayDeque<Pair<Int, Int>>()
+    private data class Range(val start: Int, val end: Int, val directionalTrackpad: Boolean = false) {
+        fun matches(start: Int, end: Int): Boolean =
+            this.start == start && this.end == end ||
+                directionalTrackpad && this.start == end && this.end == start
+    }
+    private val expected = ArrayDeque<Range>()
+    private val recent = ArrayDeque<Range>()
     private var unknownUpdate = false
 
     val cursorStart get() = start
@@ -34,7 +39,7 @@ internal class SelectionState {
         start = cursor
         end = cursor
         composingStart = (cursor - length).coerceAtLeast(0)
-        remember(cursor to cursor)
+        remember(Range(cursor, cursor))
         expected.clear()
         unknownUpdate = false
     }
@@ -55,6 +60,11 @@ internal class SelectionState {
         expectRange(start, end)
     }
 
+    fun expectTrackpadSelection(anchor: Int, target: Int) {
+        composingStart = null
+        expectRange(anchor, target, directionalTrackpad = true)
+    }
+
     fun finishComposition() {
         composingStart = null
     }
@@ -73,18 +83,18 @@ internal class SelectionState {
         unknownUpdate = true
     }
 
-    private fun remember(range: Pair<Int, Int>) {
+    private fun remember(range: Range) {
         recent.addLast(range)
         if (recent.size > 32) recent.removeFirst()
     }
 
     private fun expect(position: Int) = expectRange(position, position)
 
-    private fun expectRange(start: Int, end: Int) {
+    private fun expectRange(start: Int, end: Int, directionalTrackpad: Boolean = false) {
         this.start = start
         this.end = end
         unknownUpdate = false
-        val range = start to end
+        val range = Range(start, end, directionalTrackpad)
         expected.addLast(range)
         remember(range)
         if (expected.size > 32) expected.removeFirst()
@@ -100,8 +110,7 @@ internal class SelectionState {
             reset(newStart, newEnd)
             return false
         }
-        val range = newStart to newEnd
-        val match = expected.indexOfLast { it == range }
+        val match = expected.indexOfLast { it.matches(newStart, newEnd) }
         if (match >= 0) {
             repeat(match + 1) { expected.removeFirst() }
             if (expected.isEmpty()) {
@@ -113,7 +122,13 @@ internal class SelectionState {
         if (newStart == start && newEnd == end) return false
         // The host can coalesce updates or deliver an earlier callback after newer text is visible.
         // A move whose old selection is the current cursor is instead a real user action.
-        if (range in recent && (oldStart != start || oldEnd != end)) return false
+        val current = recent.lastOrNull()?.takeIf { it.matches(start, end) }
+        // Some editors report ordered ranges even when we sent the anchor and
+        // caret in reverse order. Treat both forms of our own latest range as ack.
+        if (current?.matches(newStart, newEnd) == true) return false
+        val oldMatchesCurrent = current?.matches(oldStart, oldEnd)
+            ?: (oldStart == start && oldEnd == end)
+        if (recent.any { it.matches(newStart, newEnd) } && !oldMatchesCurrent) return false
         reset(newStart, newEnd)
         return true
     }

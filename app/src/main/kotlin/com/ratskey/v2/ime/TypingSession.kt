@@ -56,8 +56,8 @@ class TypingSession(
     private val trackpad =
         CursorTrackpad(::activeConnection) { start, end ->
             val editor = writableConnection() ?: return@CursorTrackpad false
-            val accepted = editor.setSelection(start, end) && activeConnection() === editor
-            if (accepted) selection.expectSelection(start, end)
+            val accepted = remoteAccepted { editor.setSelection(start, end) } && activeConnection() === editor
+            if (accepted) selection.expectTrackpadSelection(start, end)
             accepted
         }
     private var composing = ""

@@ -90,6 +90,20 @@ class SelectionStateTest {
     }
 
     @Test
+    fun backwardsTrackpadSelectionSurvivesNormalizedAndDelayedAcknowledgements() {
+        val state = SelectionState()
+        state.reset(8, 8)
+        state.expectTrackpadSelection(8, 4)
+        state.expectTrackpadSelection(8, 2)
+        assertFalse(state.update(8, 8, 2, 8))
+        assertFalse(state.update(8, 8, 4, 8))
+        assertFalse(state.update(2, 8, 8, 2))
+        state.expectTrackpadSelection(8, 10)
+        assertFalse(state.update(2, 8, 8, 10))
+        assertTrue(state.update(8, 10, 3, 3))
+    }
+
+    @Test
     fun trackpadRangeAcknowledgementsAreExpectedAndReplacementUsesRangeStart() {
         val state = SelectionState()
         state.reset(8, 8)
