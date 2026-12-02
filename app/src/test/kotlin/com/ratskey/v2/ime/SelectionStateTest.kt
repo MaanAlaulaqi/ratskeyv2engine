@@ -69,6 +69,27 @@ class SelectionStateTest {
     }
 
     @Test
+    fun noOpRawAcknowledgementDoesNotSuppressLaterExternalMove() {
+        val state = SelectionState()
+        state.reset(4, 4)
+        state.acceptUnknownUpdate()
+        assertFalse(state.update(4, 4, 4, 4))
+        assertTrue(state.update(4, 4, 2, 2))
+    }
+
+    @Test
+    fun editorControlledEditSupersedesOldOptimisticAcknowledgements() {
+        val state = SelectionState()
+        state.reset(0, 0)
+        state.replaceText(2, false)
+        state.replaceText(2, false)
+        state.acceptUnknownUpdate()
+        assertFalse(state.update(4, 4, 2, 2))
+        assertEquals(2, state.cursorEnd)
+        assertTrue(state.update(2, 2, 1, 1))
+    }
+
+    @Test
     fun trackpadRangeAcknowledgementsAreExpectedAndReplacementUsesRangeStart() {
         val state = SelectionState()
         state.reset(8, 8)

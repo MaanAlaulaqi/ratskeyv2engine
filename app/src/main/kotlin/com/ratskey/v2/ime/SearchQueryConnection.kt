@@ -160,11 +160,19 @@ internal class SearchQueryConnection(
     override fun close() {
         handler.removeCallbacks(notification)
         closed = true
+        batchDepth = 0
         removeComposingSpans(buffer)
         buffer.clear()
         Selection.setSelection(buffer, 0)
         notified = snapshot()
     }
 
-    override fun closeConnection() = close()
+    // Framework closeConnection exists from API 24; direct owner close() is API-23-safe.
+    override fun closeConnection() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 24) super.closeConnection()
+        } finally {
+            close()
+        }
+    }
 }

@@ -66,6 +66,10 @@ internal class SelectionState {
 
     fun acceptUnknownUpdate() {
         composingStart = null
+        // A raw/editor-controlled edit has no predictable endpoint. Do not let a
+        // pending acknowledgement from earlier optimistic edits hide its update.
+        expected.clear()
+        recent.clear()
         unknownUpdate = true
     }
 
@@ -79,6 +83,7 @@ internal class SelectionState {
     private fun expectRange(start: Int, end: Int) {
         this.start = start
         this.end = end
+        unknownUpdate = false
         val range = start to end
         expected.addLast(range)
         remember(range)
@@ -90,6 +95,11 @@ internal class SelectionState {
     /** Ignore acknowledgements and delayed duplicates, but not genuine external selection moves. */
     fun update(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int): Boolean {
         if (newStart < 0 || newEnd < 0) return false
+        if (unknownUpdate) {
+            // A no-op key may acknowledge the same cursor. Consume that update too.
+            reset(newStart, newEnd)
+            return false
+        }
         val range = newStart to newEnd
         val match = expected.indexOfLast { it == range }
         if (match >= 0) {
@@ -104,10 +114,6 @@ internal class SelectionState {
         // The host can coalesce updates or deliver an earlier callback after newer text is visible.
         // A move whose old selection is the current cursor is instead a real user action.
         if (range in recent && (oldStart != start || oldEnd != end)) return false
-        if (unknownUpdate) {
-            reset(newStart, newEnd)
-            return false
-        }
         reset(newStart, newEnd)
         return true
     }
