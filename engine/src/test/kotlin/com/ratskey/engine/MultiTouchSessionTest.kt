@@ -28,6 +28,16 @@ class MultiTouchSessionTest {
     }
 
     @Test
+    fun batchOrderingDoesNotTruncateLongTimestamps() {
+        val tracker = MultiTouchSession()
+        tracker.begin(5, 100L, 25f, 35f, geometry, false)
+        tracker.begin(7, 100L + Int.MAX_VALUE.toLong() + 10, 75f, 35f, geometry, false)
+        tracker.end(7, 75f, 35f, 100L + Int.MAX_VALUE.toLong() + 20, false)
+        tracker.end(5, 25f, 35f, 100L + Int.MAX_VALUE.toLong() + 30, false)
+        assertEquals(listOf('a', 'b'), tracker.finishBatch().map { it.keys.first().key })
+    }
+
+    @Test
     fun shortOverlappingTapCanEmitBeforeOtherFingerReleases() {
         val tracker = MultiTouchSession()
         tracker.begin(0, 100, 25f, 35f, geometry, false)

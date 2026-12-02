@@ -20,6 +20,8 @@ class MultiTouchSession {
         geometry: KeyboardGeometry,
         capital: Boolean,
     ) {
+        // Android can report identical timestamps for two pointer downs. Give each trace
+        // a stable order without changing the timestamps of its sampled points.
         val start = if (time > lastStart) time else lastStart + 1
         lastStart = start
         val builder = TraceBuilder(nextTag++, start, geometry, capital)
@@ -71,7 +73,7 @@ class MultiTouchSession {
     fun finishBatch(): List<GestureTrace> {
         check(active.isEmpty())
         return completed
-            .sortedWith { a, b -> (a.startTime - b.startTime).toInt() }
+            .sortedWith { a, b -> a.startTime.compareTo(b.startTime) }
             .also { completed.clear() }
     }
 

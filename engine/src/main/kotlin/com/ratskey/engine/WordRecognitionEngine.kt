@@ -28,12 +28,13 @@ class WordRecognitionEngine(
         val prefix: String,
     ) : Comparable<Result> {
         override fun compareTo(other: Result): Int {
-            if (score != other.score) return other.score - score
-            if (index != other.index) return index - other.index
+            if (score != other.score) return other.score.compareTo(score)
+            if (index != other.index) return index.compareTo(other.index)
             return word.compareTo(other.word)
         }
     }
 
+    // Per-analysis scratch state: concurrent editor/search callers must not share recognition output.
     private class Session(val forceLower: Boolean) {
         var wordFound: String? = null
     }
@@ -76,7 +77,7 @@ class WordRecognitionEngine(
     ): SortedSet<Result>? {
         session.wordFound = null
         if (traces.isEmpty()) return null
-        traces.sortWith { a, b -> (a.startTime - b.startTime).toInt() }
+        traces.sortWith { a, b -> a.startTime.compareTo(b.startTime) }
         val results = scan(dictionary, traces, 0, word, split, session)
         personalDictionary?.let { results.addAll(scan(it, traces, 1000, word, split, session)) }
         return results
@@ -91,6 +92,7 @@ class WordRecognitionEngine(
         session: Session,
     ): SortedSet<Result> {
         val results = TreeSet<Result>()
+        // Matchers retain scratch arrays for a scan; never reuse one for concurrent analyses.
         val matcher = GestureMatcher(traces)
         var prefixedMatcher: GestureMatcher? = null
         var prefix = ""
