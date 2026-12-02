@@ -121,6 +121,8 @@ class SwipeInstrumentation : Instrumentation() {
                 .putString("language", "en")
                 .putString("layout_en", "default")
                 .putBoolean("auto_cap", false)
+                // Legacy recognition assertions compare exact raw engine ordering.
+                .putBoolean(com.ratskey.v2.ime.TypingPreferences.ADAPTIVE_RANKING_KEY, false)
                 .putBoolean("key_sound", false)
                 .putBoolean("key_vibration", false)
                 .commit()
@@ -506,6 +508,15 @@ class SwipeInstrumentation : Instrumentation() {
                 await("chosen typed correction") { text(normal) == "$correctionAlternative " }
                 report.appendLine("PASS alternate typed-word candidate: $correctionAlternative")
             }
+            runOnMainSync { normal.setText("") }
+            SystemClock.sleep(200)
+            val novel = "raccoonifyqx"
+            novel.forEach { normalTap(it.code) }
+            await("unknown word visible plus action before delimiter") {
+                text(normal) == novel && findCandidate("+ $novel") != null
+            }
+            screenshot("dictionary-plus")
+            report.appendLine("PASS unknown word has a visible plus action in the live candidate strip")
             runOnMainSync { normal.setText("") }
             SystemClock.sleep(200)
             val both = waitForKeyboard()

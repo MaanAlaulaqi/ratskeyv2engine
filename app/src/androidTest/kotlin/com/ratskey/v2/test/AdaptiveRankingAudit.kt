@@ -95,6 +95,8 @@ internal object AdaptiveRankingAudit {
         val vocabulary = (0 until AdaptiveWordModel.MAX_ENTRIES).map(::sampleWord)
         vocabulary.forEach { model.record("en", it, true, now) }
         val candidates = vocabulary.take(16).mapIndexed { i, word -> WordCandidate(word, 1_000_000 - i * 1000, i) }
+        repeat(3) { model.record("en", candidates.last().word, true, now) }
+        check(AdaptiveWordRanker.rank(candidates, "en", model, now).first() == candidates.last())
         val empty = AdaptiveWordModel()
         fun measure(warmup: Int, samples: Int, block: () -> Unit): String {
             repeat(warmup) { block() }
@@ -108,7 +110,7 @@ internal object AdaptiveRankingAudit {
         }
         val engineCost = measure(5, 30) { check(cache.ready(language)!!.analyze(input).candidates == raw) }
         val emptyCost = measure(50, 500) { check(AdaptiveWordRanker.rank(candidates, "en", empty, now) === candidates) }
-        val fullCost = measure(50, 500) { check(AdaptiveWordRanker.rank(candidates, "en", model, now).size == 16) }
+        val fullCost = measure(50, 500) { check(AdaptiveWordRanker.rank(candidates, "en", model, now).first() == candidates.last()) }
         var next = AdaptiveWordModel.MAX_ENTRIES
         val recordCost = measure(5, 30) { model.record("en", sampleWord(next++), false, now) }
         check(model.entries().size == AdaptiveWordModel.MAX_ENTRIES)

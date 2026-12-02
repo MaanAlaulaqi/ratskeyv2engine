@@ -34,6 +34,8 @@ class AdaptiveWordModel(private val maxEntries: Int = MAX_ENTRIES) {
 
     fun entries(): List<Entry> = preferences.values.toList()
 
+    internal val isEmpty: Boolean get() = preferences.isEmpty()
+
     /** Restore only validated, bounded records. Versioning and disk IO belong to the store. */
     fun restore(entry: Entry): Boolean {
         val key = key(entry.language, entry.word) ?: return false
@@ -58,15 +60,30 @@ class AdaptiveWordModel(private val maxEntries: Int = MAX_ENTRIES) {
     private fun put(key: Key, entry: Entry, now: Long): Boolean {
         if (key !in preferences && preferences.size >= maxEntries) {
             // Evict weakest/oldest first, with deterministic ties across restarts.
-            val weakest = preferences.values.minWithOrNull(
-                compareBy<Entry> { decayed(it, now) }.thenBy { it.updatedAt }
-                    .thenBy { it.language }.thenBy { it.word },
-            ) ?: return false
-            preferences.remove(Key(weakest.language, weakest.word))
+            var weakest: Map.Entry<Key, Entry>? = null
+            var weakestStrength = Int.MAX_VALUE
+            for (candidate in preferences.entries) {
+                val strength = decayed(candidate.value, now)
+                val current = weakest?.value
+                if (current == null || strength < weakestStrength ||
+                    (strength == weakestStrength && earlier(candidate.value, current))
+                ) {
+                    weakest = candidate
+                    weakestStrength = strength
+                }
+            }
+            preferences.remove(weakest?.key ?: return false)
         }
         preferences[key] = entry
         return true
     }
+
+    private fun earlier(a: Entry, b: Entry): Boolean =
+        when {
+            a.updatedAt != b.updatedAt -> a.updatedAt < b.updatedAt
+            a.language != b.language -> a.language < b.language
+            else -> a.word < b.word
+        }
 
     private fun key(language: String, word: String): Key? {
         if (language.length !in 2..32 || !LANGUAGE.matches(language) || word.length !in 1..MAX_WORD_LENGTH) return null
@@ -104,6 +121,7 @@ class AdaptiveWordModel(private val maxEntries: Int = MAX_ENTRIES) {
         private fun decayed(entry: Entry?, now: Long): Int {
             if (entry == null) return 0
             val elapsed = now.coerceAtLeast(entry.updatedAt) - entry.updatedAt
+            if (elapsed == 0L) return entry.strength
             return (entry.strength * 0.5.pow(elapsed.toDouble() / HALF_LIFE_MILLIS)).roundToInt()
         }
     }
@@ -121,7 +139,7 @@ object AdaptiveWordRanker {
         model: AdaptiveWordModel,
         now: Long,
     ): List<WordCandidate> {
-        if (candidates.size < 2) return candidates
+        if (candidates.size < 2 || model.isEmpty) return candidates
         val strengths = candidates.map {
             if (it.score > 0) model.strength(language, it.word, now) else 0
         }
