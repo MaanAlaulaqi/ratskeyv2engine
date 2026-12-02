@@ -23,6 +23,7 @@ class EditorPolicyTest {
             assertFalse(policy.suggestions)
             assertTrue(policy.literal)
             assertFalse(policy.learning)
+            assertFalse(policy.symbolHistoryAllowed)
         }
     }
 
@@ -36,6 +37,8 @@ class EditorPolicyTest {
         assertFalse(policy.password)
         assertFalse(policy.literal)
         assertFalse(policy.learning)
+        assertFalse(policy.symbolHistoryAllowed)
+        assertTrue(EditorPolicy.from(InputType.TYPE_CLASS_TEXT, 0).symbolHistoryAllowed)
     }
 
     @Test
@@ -84,11 +87,24 @@ class EditorPolicyTest {
         }
     }
     @Test
-    fun rawAndUnknownEditorsAreNotPasswords() {
-        for (type in listOf(InputType.TYPE_NULL, 0x0000000f)) {
+    fun classlessEditorsUseCompatibleTypingUnlessLiteralModeIsChosen() {
+        for (type in listOf(InputType.TYPE_NULL, 0x0000000f, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)) {
             val policy = EditorPolicy.from(type, 0)
             assertFalse(policy.password)
+            assertTrue(policy.classless)
+            assertFalse(policy.raw)
             assertFalse(policy.literal)
+            assertFalse(policy.learning)
+            assertFalse(policy.symbolHistoryAllowed)
+            assertEquals(type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0, policy.suggestions)
+            assertTrue(policy.editingGestures)
+            val strict = EditorPolicy.from(type, 0, rawLiteralMode = true)
+            assertTrue(strict.classless)
+            assertTrue(strict.raw)
+            assertTrue(strict.literal)
+            assertFalse(strict.learning)
+            assertFalse(strict.suggestions)
+            assertFalse(strict.editingGestures)
         }
     }
 

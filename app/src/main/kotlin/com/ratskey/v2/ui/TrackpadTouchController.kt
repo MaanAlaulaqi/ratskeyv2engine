@@ -1,5 +1,6 @@
 package com.ratskey.v2.ui
 
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -24,6 +25,10 @@ internal class TrackpadTouchController(
     val selecting
         get() = contacts.selecting
 
+    private val gridMotion = TrackpadGridMotion()
+
+    fun gridPhase(reducedMotion: Boolean) = gridMotion.sample(SystemClock.uptimeMillis(), reducedMotion)
+
     private var edgeX = 0
     private var edgeY = 0
     private val expire = Runnable { if (contacts.inGrace) end() }
@@ -33,14 +38,22 @@ internal class TrackpadTouchController(
                 if (!active || contacts.controllingContact == null || (edgeX == 0 && edgeY == 0))
                     return
                 if (events.onTrackpadEdge(edgeX, edgeY)) {
+                    gridMotion.start(edgeX, edgeY, SystemClock.uptimeMillis())
+                    view.invalidate()
                     events.onFeedback(FeedbackEvent.CURSOR)
                     view.postDelayed(this, 55L)
+                } else {
+                    // No accepted movement (editor boundary or disconnected host).
+                    // Stop both repeats and animation; a new motion can re-arm it.
+                    stopEdge()
+                    view.invalidate()
                 }
             }
         }
 
     fun start(id: Int, x: Float, y: Float, time: Long): Boolean {
         if (!events.onTrackpadStart()) return false
+        gridMotion.reset()
         contacts.start(id, x, y, time)
         return true
     }
@@ -111,6 +124,7 @@ internal class TrackpadTouchController(
 
     private fun stopEdge() {
         view.removeCallbacks(edgeTick)
+        gridMotion.stop()
         edgeX = 0
         edgeY = 0
     }

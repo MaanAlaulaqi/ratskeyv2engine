@@ -1,17 +1,30 @@
 package com.ratskey.v2.ime
 
+import com.ratskey.v2.R
+import com.ratskey.v2.ui.layoutLabel
+import com.ratskey.v2.ui.symbolSectionLabel
+
 import android.content.Intent
+import android.content.Context
+import android.content.res.Configuration
+import android.app.LocaleManager
+import android.os.Build
+import android.view.ContextThemeWrapper
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import com.ratskey.engine.WordCandidate
 import com.ratskey.v2.data.DictionaryRepository
+import com.ratskey.v2.data.AdaptiveWordStore
 import com.ratskey.v2.data.ThemeStore
+import com.ratskey.v2.data.ThemeFill
+import com.ratskey.v2.data.forTypingLanguage
 import com.ratskey.v2.layout.KeyboardSelection
 import com.ratskey.v2.layout.Language
 import com.ratskey.v2.layout.LayoutRepository
@@ -32,6 +45,7 @@ import com.ratskey.v2.ui.KeyboardDisplayBar
 import com.ratskey.v2.ui.KeyboardTypography
 import com.ratskey.v2.ui.KeyboardHeightPolicy
 import com.ratskey.v2.ui.NativeUiTokens
+import com.ratskey.v2.ui.PopupChipMetrics
 import com.ratskey.v2.ui.SetupActivity
 import com.ratskey.v2.ui.SymbolPicker
 import com.ratskey.v2.ui.ThemeSurface
@@ -46,6 +60,28 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private lateinit var keyboard: GestureKeyboardView
     private lateinit var root: LinearLayout
     private lateinit var displayBar: KeyboardDisplayBar
+    private var localizedViewContext: Context? = null
+    private var renderedLocaleTag = ""
+    private val uiContext: Context get() = localizedViewContext ?: this
+
+    // Android's IME window context can retain the system locale even when Settings uses
+    // an explicit per-app locale. Resolve only UI resources through the selected locale;
+    // keep the actual InputMethodService context for editor/system operations.
+    private fun createUiContext(): Context {
+        if (Build.VERSION.SDK_INT < 33) return this
+        val manager = getSystemService(LocaleManager::class.java)
+        val locales = manager?.applicationLocales ?: return this
+        if (locales.isEmpty || locales == resources.configuration.locales) return this
+        val configuration = Configuration().apply { setLocales(locales) }
+        return ContextThemeWrapper(createConfigurationContext(configuration), theme)
+    }
+
+    private fun uiLocaleTag(context: Context): String =
+        if (Build.VERSION.SDK_INT >= 24) context.resources.configuration.locales.toLanguageTags()
+        else @Suppress("DEPRECATION") context.resources.configuration.locale.toLanguageTag()
+
+    private fun uiText(id: Int, vararg args: Any): String =
+        if (args.isEmpty()) uiContext.getString(id) else uiContext.getString(id, *args)
     private var popup: PopupWindow? = null
     private var picker: SymbolPicker? = null
     private var filteredPicker: SymbolPicker? = null
@@ -58,8 +94,31 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             if (key == "key_sound" || key == "key_vibration") refreshFeedback()
             if (KeyboardHeightPolicy.isPreference(key) && ::keyboard.isInitialized)
                 keyboard.post { keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0) }
-            if (TypingPreferences.isPreference(key) && ::session.isInitialized)
-                session.updateTypingPreferences(TypingPreferences.read(prefs))
+            if (TypingPreferences.isPreference(key) && ::session.isInitialized) {
+                fieldPreferences = TypingPreferences.read(prefs)
+                val next = currentInputEditorInfo?.let { EditorPolicy.from(it, fieldPreferences.rawLiteralMode) }
+                val modeChanged = next != null && editorPolicy.classless && next.classless &&
+                    next.raw != editorPolicy.raw
+                if (modeChanged) {
+                    closePicker(updateHostLanguage = false)
+                    editorPolicy = checkNotNull(next)
+                    ui.beginEditor(!editorPolicy.raw)
+                    hostShift.reset()
+                    symbols = 0
+                    dismissPopup()
+                    if (::keyboard.isInitialized) keyboard.resetTouches()
+                }
+                session.updateTypingPreferences(fieldPreferences)
+                if (::keyboard.isInitialized) {
+                    if (!searching && keyboard.isTrackpadActive && !session.trackpadActive) keyboard.resetTouches()
+                    if (modeChanged) {
+                        renderLayout()
+                        renderStrip()
+                    } else keyboard.invalidate()
+                }
+            }
+            if (key == KeyboardDisplayBar.SYSTEM_CONTROLS_KEY && ::displayBar.isInitialized)
+                displayBar.post { renderStrip() }
             if (KeyboardTypography.isPreference(key) && ::keyboard.isInitialized) {
                 keyboard.post {
                     refreshTypography()
@@ -73,6 +132,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             )
                 keyboard.post { applySelection() }
         }
+    private var destroyed = false
     private var layoutOverride = "default"
     private val ui = UiTransitionController()
     private val hostShift = ShiftState()
@@ -108,7 +168,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private var pickerHeight = 0
     private var editorPolicy = EditorPolicy(true, false, false, false, false)
     private var candidateState = emptyList<WordCandidate>()
-    private var typedToSave: String? = null
+    private var displayedCandidateRevision = 0L
+    private var typedToSave: DictionaryWordOffer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -143,22 +204,36 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         recognitionCache =
             RecognitionCache(DictionaryRepository(applicationContext)) { code ->
                 android.os.Handler(mainLooper).post {
+                    if (destroyed) return@post
+                    if (::session.isInitialized && hostSessionLanguageCode == code)
+                        session.refreshDictionaryOffer()
                     if (::keyboard.isInitialized && language.code == code) renderStrip()
                 }
             }
-        session = TypingSession({ currentInputConnection }, recognitionCache, this)
+        session = TypingSession({ if (currentInputStarted) currentInputConnection else null }, recognitionCache, this,
+            AdaptiveWordStore.get(applicationContext))
         recognitionCache.warm(language)
     }
 
     override fun onCreateInputView(): View {
+        cancelDeferredSelection()
+        if (::keyboard.isInitialized) {
+            closePicker(updateHostLanguage = false)
+            dismissPopup()
+            keyboard.resetTouches()
+            if (::displayBar.isInitialized) displayBar.clearRetainedItems()
+        }
+        localizedViewContext = createUiContext()
+        renderedLocaleTag = uiLocaleTag(uiContext)
         root =
-            LinearLayout(this).apply {
+            LinearLayout(uiContext).apply {
                 orientation = LinearLayout.VERTICAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
                 setBackgroundColor(Color.rgb(22, 27, 36))
             }
-        keyboard = GestureKeyboardView(this, layouts, this)
-        displayBar = KeyboardDisplayBar(this)
-        root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(NativeUiTokens.toolbarHeightDp)))
+        keyboard = GestureKeyboardView(uiContext, layouts, this)
+        displayBar = KeyboardDisplayBar(uiContext)
+        root.addView(displayBar, LinearLayout.LayoutParams(-1, dp(NativeUiTokens.imeToolbarHeightDp)))
         root.addView(keyboard, LinearLayout.LayoutParams(-1, -2))
         keyboard.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
             if (bottom != oldBottom) {
@@ -191,6 +266,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (::recognitionCache.isInitialized) recognitionCache.refreshPersonal(language)
     }
 
+    override fun onUnbindInput() {
+        endHostEditor()
+        super.onUnbindInput()
+    }
+
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         refreshFeedback()
@@ -200,8 +280,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 keyboard.resetTouches()
             } else if (keyboard.isTrackpadActive) keyboard.resetTouches()
         }
-        val nextPolicy = EditorPolicy.from(attribute)
-        session.updateTypingPreferences(TypingPreferences.read(prefs))
+        fieldPreferences = TypingPreferences.read(prefs)
+        val nextPolicy = EditorPolicy.from(attribute, fieldPreferences.rawLiteralMode)
+        session.updateTypingPreferences(fieldPreferences, applyModeChange = false)
         val next = selection.current()
         val nextLayout = next.layout
         val resumed =
@@ -210,25 +291,39 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 nextLayout == layoutOverride &&
                 session.resume(attribute, language)
         editorPolicy = nextPolicy
-        if (!resumed) {
-            closePicker(updateHostLanguage = false)
-            ui.beginEditor(!nextPolicy.password)
-            symbols = 0
-            shift.reset()
-            dismissPopup()
-            if (::keyboard.isInitialized) keyboard.resetTouches()
-            layoutOverride = nextLayout
-            language = next.language
-            recognitionCache.warm(language)
-            session.begin(attribute, language)
-            hostSessionLanguageCode = language.code
-        }
+        if (!resumed) beginHostEditor(attribute, next.language, nextLayout)
         renderLayout()
         renderStrip()
     }
 
+    private fun beginHostEditor(info: EditorInfo, selectedLanguage: Language, selectedLayout: String) {
+        closePicker(updateHostLanguage = false)
+        ui.beginEditor(!editorPolicy.password && !editorPolicy.raw)
+        symbols = 0
+        shift.reset()
+        dismissPopup()
+        if (::keyboard.isInitialized) keyboard.resetTouches()
+        layoutOverride = selectedLayout
+        language = selectedLanguage
+        recognitionCache.warm(language)
+        session.begin(info, language)
+        hostSessionLanguageCode = language.code
+    }
+
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        if (::root.isInitialized && renderedLocaleTag != uiLocaleTag(createUiContext())) {
+            setInputView(onCreateInputView())
+        }
+        // Some hosts reopen the view without a matching start-input callback. Only
+        // establish a fresh session when Android reports a started, connected editor.
+        if (currentInputStarted && currentInputConnection != null && !session.matchesEditor(info)) {
+            fieldPreferences = TypingPreferences.read(prefs)
+            session.updateTypingPreferences(fieldPreferences, applyModeChange = false)
+            editorPolicy = EditorPolicy.from(info, fieldPreferences.rawLiteralMode)
+            val selected = selection.current()
+            beginHostEditor(info, selected.language, selected.layout)
+        }
         applySelection()
         // A temporary IME hide may close search without a new onStartInput callback.
         // Sync the verified current host session only once the input view is resumed.
@@ -240,14 +335,38 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
         renderLayout()
         renderStrip()
+        refreshNavigationInsets()
     }
 
-    override fun onFinishInput() {
+    override fun onWindowShown() {
+        super.onWindowShown()
+        refreshNavigationInsets()
+    }
+
+    private fun refreshNavigationInsets() {
+        if (android.os.Build.VERSION.SDK_INT < 30 || !::root.isInitialized) return
+        val panel = root
+        panel.requestApplyInsets()
+        panel.post { if (panel === root && panel.isAttachedToWindow) fitNavigationBar(panel) }
+    }
+
+    private fun cancelDeferredSelection() {
+        if (::keyboard.isInitialized) keyboard.removeCallbacks(selectionAction)
+        selectionScheduled = false
+    }
+
+    private fun endHostEditor() {
+        cancelDeferredSelection()
         closePicker(updateHostLanguage = false)
         ui.endEditor()
+        hostSessionLanguageCode = null
         if (::session.isInitialized) session.end()
         dismissPopup()
         if (::keyboard.isInitialized) keyboard.resetTouches()
+    }
+
+    override fun onFinishInput() {
+        endHostEditor()
         super.onFinishInput()
     }
 
@@ -255,20 +374,22 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         dismissPopup()
         closePicker(updateHostLanguage = false)
         session.endTrackpad()
+        cancelDeferredSelection()
         if (::keyboard.isInitialized) {
-            if (keyboard.isSymbolDragActive) {
-                symbols = 0
-                keyboard.resetTouches()
-            } else if (finishingInput || keyboard.isTrackpadActive) keyboard.resetTouches()
+            if (keyboard.isSymbolDragActive) symbols = 0
+            keyboard.resetTouches()
         }
         super.onFinishInputView(finishingInput)
+        // Android finalizes the composition on temporary hide. Do not reuse a
+        // composing prefix or pending spacing when the same editor reopens.
+        if (!finishingInput) session.discardHiddenComposition()
     }
 
     override fun onDestroy() {
+        destroyed = true
         prefs.unregisterOnSharedPreferenceChangeListener(feedbackListener)
-        dismissPopup()
-        closePicker(updateHostLanguage = false)
-        ui.endEditor()
+        endHostEditor()
+        if (::displayBar.isInitialized) displayBar.clearRetainedItems()
         if (searchUsed) searchPipeline.close()
         if (::recognitionCache.isInitialized) recognitionCache.close()
         super.onDestroy()
@@ -330,7 +451,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     private fun renderLayout() {
-        if (!::keyboard.isInitialized) return
+        if (destroyed || !::keyboard.isInitialized) return
         keyboard.heightStep = prefs.getInt(keyboard.heightPreferenceKey(), 0)
         val (display, alpha) = layouts.names(language, layoutOverride)
         val selected =
@@ -341,7 +462,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 symbols == 2 -> "kbd_alt2"
                 else -> display
             }
-        keyboard.theme = themes.active()
+        keyboard.theme = themes.active().forTypingLanguage(language.code)
         root.background = ThemeSurface(keyboard.theme.deck, keyboard.theme.deckFill)
         refreshTypography()
         keyboard.showLayout(selected, alpha, "${language.code}:${editorPolicy.literal}:${editorPolicy.webAddress}:$symbols:$searching")
@@ -434,9 +555,20 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         }
     }
 
-    override fun sensitiveField() = editorPolicy.password
+    override fun sensitiveField() = editorPolicy.password || editorPolicy.raw
 
-    override fun editingGesturesEnabled() = (searching || editorPolicy.editingGestures) && symbols == 0
+    private var fieldPreferences = TypingPreferences()
+
+    private fun fieldGesture(gesture: FieldGesture): Boolean =
+        searching || fieldPreferences.gestureAllowed(gesture, editorPolicy)
+
+    override fun editingGesturesEnabled() = fieldGesture(FieldGesture.WORD_DELETE) && symbols == 0
+
+    override fun punctuationGestureEnabled() = fieldGesture(FieldGesture.PUNCTUATION) && symbols == 0
+
+    override fun resizeGestureEnabled() = (searching || editorPolicy.editingGestures) && symbols == 0
+
+    override fun trackpadGestureEnabled() = fieldGesture(FieldGesture.TRACKPAD)
 
     override fun punctuationLabel(value: Char): Char =
         if (language.code == "ar")
@@ -448,12 +580,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             }
         else value
 
-    override fun onPunctuation(value: Char) { activeSession?.punctuation(punctuationLabel(value)) }
+    override fun onPunctuation(value: Char) { if (punctuationGestureEnabled()) activeSession?.punctuation(punctuationLabel(value)) }
 
     override fun onDeleteWord(bothSides: Boolean) { activeSession?.deleteWord(bothSides) }
 
     override fun onResizeKeyboard(dy: Float): Boolean {
-        if (editorPolicy.password || !::keyboard.isInitialized) return false
+        if (editorPolicy.password || editorPolicy.raw || !::keyboard.isInitialized) return false
         val key = keyboard.heightPreferenceKey()
         val step = KeyboardHeightPolicy.nextLevel(prefs.getInt(key, 0))
         keyboard.post {
@@ -485,7 +617,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     override fun onLongPress(key: PositionedKey, capital: Boolean): Boolean {
         return when (key.spec.code) {
             46 -> {
-                if (!searching && editorPolicy.webAddress) {
+                if (!searching && editorPolicy.webAddress && fieldGesture(FieldGesture.DOMAIN_PICKER)) {
                     alternateMenu(key, DomainSuffixes.values, capital = false, domains = true)
                     true
                 } else false
@@ -499,8 +631,8 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 true
             }
             10 -> {
-                if (!searching && !editorPolicy.password) openPicker("emotes")
-                !searching && !editorPolicy.password
+                if (!searching && !editorPolicy.password && !editorPolicy.raw) openPicker("emotes")
+                !searching && !editorPolicy.password && !editorPolicy.raw
             }
             else -> {
                 val alternates = alternateChoices(key)
@@ -515,7 +647,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     private fun alternateChoices(key: PositionedKey): List<String> {
         // The period's existing radial punctuation gesture takes precedence in ordinary text.
-        if (key.spec.code == 46 && editingGesturesEnabled()) return emptyList()
+        if (key.spec.code == 46 && (punctuationGestureEnabled() || (!searching && editorPolicy.webAddress && fieldGesture(FieldGesture.DOMAIN_PICKER)))) return emptyList()
         return KeyAlternates.choices(
             key.spec.code,
             key.spec.codes.drop(1),
@@ -525,7 +657,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     override fun secondaryHint(key: PositionedKey, capital: Boolean): String? =
-        if (key.spec.code == 46 && !searching && editorPolicy.webAddress) ".com"
+        if (key.spec.code == 46 && !searching && editorPolicy.webAddress && fieldGesture(FieldGesture.DOMAIN_PICKER)) ".com"
         else alternateChoices(key).firstOrNull()?.let {
             KeyAlternates.label(KeyAlternates.output(it, capital))
         }
@@ -546,8 +678,9 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             if (domains) minOf(dp(96), (resources.displayMetrics.widthPixels - dp(8)) / columns)
             else cell
         val grid =
-            LinearLayout(this).apply {
+            LinearLayout(uiContext).apply {
                 orientation = LinearLayout.VERTICAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 setBackgroundColor(keyboard.theme.deck)
             }
@@ -558,14 +691,14 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             }
         values.chunked(columns).forEach { items ->
-            val row = LinearLayout(this)
+            val row = LinearLayout(uiContext)
             items.forEach { value ->
                 val output = KeyAlternates.output(value, capital)
                 val button =
-                    chip(KeyAlternates.label(output)) {
+                    alternateChip(KeyAlternates.label(output)) {
                         window.dismiss()
                         feedback.emit(FeedbackEvent.KEY)
-                        if (ui.state.editorEpoch != epoch || activeSession !== destination) return@chip
+                        if (ui.state.editorEpoch != epoch || activeSession !== destination) return@alternateChip
                         if (domains) destination.appendDomainSuffix(output) else destination.insertAlternate(output)
                         if (shift.mode == ShiftMode.ONCE) {
                             shift.consume()
@@ -578,6 +711,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             grid.addView(row)
         }
         popup = window
+        window.setOnDismissListener { if (popup === window) popup = null }
         val location = IntArray(2).also(keyboard::getLocationOnScreen)
         val popupWidth = cellWidth * columns + dp(8)
         val x =
@@ -588,50 +722,87 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         window.showAtLocation(keyboard, Gravity.BOTTOM or Gravity.LEFT, x, keyboard.height)
     }
 
+    override fun editorActionPerformed(action: Int) {
+        // Explicit successful Search submits are a natural keyboard-dismiss boundary.
+        // Leave every other editor/navigation action and future input-view show to Android.
+        if (!searching && action == EditorInfo.IME_ACTION_SEARCH && isInputViewShown)
+            requestHideSelf(0)
+    }
+
     override fun autoCapitalize(enabled: Boolean) {
         hostShift.autoCapitalize(enabled && !editorPolicy.literal && !editorPolicy.password)
         if (::keyboard.isInitialized) keyboard.refreshShiftIndicator()
     }
 
-    override fun candidates(words: List<WordCandidate>, typedWord: String?) {
-        if (candidateState == words && typedToSave == typedWord) return
+    override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
+        val revision = if (::session.isInitialized) session.candidateRevision else 0L
+        if (candidateState == words && typedToSave == typedWord && displayedCandidateRevision == revision) return
+        displayedCandidateRevision = revision
         candidateState = words
         typedToSave = typedWord
-        if (::displayBar.isInitialized) renderStrip()
+        if (!destroyed && ::displayBar.isInitialized) renderStrip()
     }
 
-    private fun chip(label: String, action: () -> Unit): Button =
-        Button(this).apply {
+    override fun dictionarySaveResult(result: DictionarySaveResult) {
+        val label = when (result) {
+            DictionarySaveResult.SAVED -> uiText(R.string.ime_word_added_to_your_dictionary)
+            DictionarySaveResult.SAVED_REFRESH_PENDING -> uiText(R.string.ime_word_saved_dictionary_refresh_pending)
+            DictionarySaveResult.FAILED -> uiText(R.string.ime_could_not_add_word_try_again)
+        }
+        android.widget.Toast.makeText(this, label, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    // Alternate-key popups and IME menus own their styling decisions independently.
+    // Both currently inherit the function-key palette, preserving existing themes.
+    private fun alternateChip(label: String, action: () -> Unit): Button {
+        val theme = keyboard.theme
+        val metrics = NativeUiTokens.alternateChipMetrics
+        return popupChip(label, metrics, theme.text,
+            popupChipSurface(theme.function, theme.functionFill, theme.border, metrics.cornerRadiusDp),
+            action)
+    }
+
+    private fun menuChip(label: String, action: () -> Unit): Button {
+        val theme = keyboard.theme
+        val metrics = NativeUiTokens.imeMenuChipMetrics
+        return popupChip(label, metrics, theme.text,
+            popupChipSurface(theme.function, theme.functionFill, theme.border, metrics.cornerRadiusDp),
+            action)
+    }
+
+    private fun popupChip(
+        label: String,
+        metrics: PopupChipMetrics,
+        textColor: Int,
+        surface: android.graphics.drawable.Drawable,
+        action: () -> Unit,
+    ): Button =
+        Button(uiContext).apply {
             text = label
             isAllCaps = false
-            textSize = 17f
-            minWidth = dp(56)
-            minimumWidth = dp(56)
+            textSize = metrics.textSizeSp
+            minWidth = dp(metrics.minimumWidthDp)
+            minimumWidth = dp(metrics.minimumWidthDp)
             minimumHeight = 0
-            setTextColor(keyboard.theme.text)
-            background = toolbarSurface()
+            setTextColor(textColor)
+            background = surface
             tag = keyboard.theme
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(metrics.horizontalPaddingDp), 0, dp(metrics.horizontalPaddingDp), 0)
             setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(3) }
+            layoutParams = LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(metrics.endMarginDp) }
         }
 
-    private fun toolbarSurface(): android.graphics.drawable.RippleDrawable {
-        val theme = keyboard.theme
-        val shape =
-            ThemeSurface(
-                theme.function,
-                theme.functionFill,
-                dp(NativeUiTokens.controlCornerDp).toFloat(),
-                theme.border,
-                dp(1).toFloat(),
-            )
-        return android.graphics.drawable.RippleDrawable(
+    private fun popupChipSurface(
+        color: Int,
+        fill: ThemeFill,
+        borderColor: Int,
+        cornerRadiusDp: Int,
+    ): android.graphics.drawable.RippleDrawable =
+        android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x33ffffff),
-            shape,
+            ThemeSurface(color, fill, dp(cornerRadiusDp).toFloat(), borderColor, dp(1).toFloat()),
             null,
         )
-    }
 
     private fun refreshTypography() {
         if (!::keyboard.isInitialized) return
@@ -643,7 +814,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!session.copy())
             android.widget.Toast.makeText(
                     this,
-                    "Select text to copy",
+                    uiText(R.string.ime_select_text_to_copy),
                     android.widget.Toast.LENGTH_SHORT,
                 )
                 .show()
@@ -653,13 +824,14 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (session.paste() != true)
             android.widget.Toast.makeText(
                     this,
-                    "Paste unavailable",
+                    uiText(R.string.ime_paste_unavailable),
                     android.widget.Toast.LENGTH_SHORT,
                 )
                 .show()
     }
 
     private fun renderStrip() {
+        if (destroyed) return
         if (!::displayBar.isInitialized) return
         if (searching) {
             renderSearchStrip()
@@ -673,11 +845,13 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!editorPolicy.literal && (candidateState.isNotEmpty() || typedToSave != null)) {
             mode = KeyboardDisplayBar.Mode.CANDIDATES
             items = buildList {
-                candidateState.forEach { candidate ->
-                    add(KeyboardDisplayBar.Item(candidate.word, { session.choose(candidate) }))
+                typedToSave?.let { offer ->
+                    add(KeyboardDisplayBar.Item("+ ${offer.word}", { session.saveTypedWord(offer) },
+                        description = uiText(R.string.ime_add_word_description, offer.word), saveWord = true))
                 }
-                typedToSave?.let { word ->
-                    add(KeyboardDisplayBar.Item("+ $word", { session.saveTypedWord() }))
+                val revision = displayedCandidateRevision
+                candidateState.forEach { candidate ->
+                    add(KeyboardDisplayBar.Item(candidate.word, { session.choose(candidate, revision) }))
                 }
             }
         } else if (normalDictionaryField() && recognitionCache.ready(language) == null) {
@@ -686,35 +860,41 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 if (recognitionCache.unavailable(language))
                     listOf(
                         KeyboardDisplayBar.Item(
-                            "${language.name}: dictionary unavailable · Retry",
+                            uiText(R.string.ime_dictionary_unavailable, language.name),
                             {
                                 recognitionCache.warm(language)
                                 renderStrip()
                             },
                         )
                     )
-                else listOf(KeyboardDisplayBar.Item("Loading ${language.name}…", {}, false))
+                else listOf(KeyboardDisplayBar.Item(uiText(R.string.ime_dictionary_loading, language.name), {}, false))
         } else {
             displayBar.appearance(keyboard.theme, keyboard.typography)
             displayBar.renderTools(listOf(
                 buildList {
-                    if (!editorPolicy.password) {
-                        add(KeyboardDisplayBar.Item("☺ Emoji", { openPicker("emoji") }))
-                        add(KeyboardDisplayBar.Item("Copy", ::copyFromBar))
+                    if (!editorPolicy.password && !editorPolicy.raw) {
+                        add(KeyboardDisplayBar.Item(uiText(R.string.ime_emoji), { openPicker("emoji") }))
+                        add(KeyboardDisplayBar.Item(uiText(R.string.action_copy), ::copyFromBar))
                     }
-                    add(KeyboardDisplayBar.Item("Paste", ::pasteFromBar))
+                    add(KeyboardDisplayBar.Item(uiText(R.string.action_paste), ::pasteFromBar))
                 },
-                if (editorPolicy.password) emptyList() else listOf(
-                    KeyboardDisplayBar.Item("Unicode", { openPicker("unicode") }),
-                    KeyboardDisplayBar.Item("Emotes", { openPicker("emotes") }),
+                if (editorPolicy.password || editorPolicy.raw) emptyList() else listOf(
+                    KeyboardDisplayBar.Item(uiText(R.string.symbol_unicode), { openPicker("unicode") }),
+                    KeyboardDisplayBar.Item(uiText(R.string.symbol_emotes), { openPicker("emotes") }),
                 ),
                 listOf(
-                    KeyboardDisplayBar.Item("Language", { showLanguageMenu() }, description = "Language · ${language.name}"),
-                    KeyboardDisplayBar.Item("Layout", { showLayoutMenu() }, description = "Layout · ${KeyboardSelection.choices[layoutOverride]}"),
-                    KeyboardDisplayBar.Item("Settings", {
+                    KeyboardDisplayBar.Item(uiText(R.string.ime_language), { showLanguageMenu() }, description = uiText(R.string.ime_language_description, language.name)),
+                    KeyboardDisplayBar.Item(uiText(R.string.ime_layout), { showLayoutMenu() }, description = uiText(R.string.ime_layout_description, uiContext.layoutLabel(layoutOverride))),
+                    KeyboardDisplayBar.Item(uiText(R.string.settings_title), {
                         startActivity(Intent(this@RatsKeyIme, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }),
                 ),
+                if (prefs.getBoolean(KeyboardDisplayBar.SYSTEM_CONTROLS_KEY, true)) listOf(
+                    KeyboardDisplayBar.Item(uiText(R.string.keyboard_select), {
+                        getSystemService(InputMethodManager::class.java).showInputMethodPicker()
+                    }),
+                    KeyboardDisplayBar.Item(uiText(R.string.keyboard_hide), { requestHideSelf(0) }),
+                ) else emptyList(),
             ))
             return
         }
@@ -730,7 +910,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     private fun showLanguageMenu() =
         menu(
-            "Keyboard language",
+            uiText(R.string.keyboard_language),
             layouts.languages.map { value -> value.name to { setLanguage(value) } },
             language.name,
         )
@@ -738,17 +918,17 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     private fun showLayoutMenu() {
         val choices =
             if (language.latin) KeyboardSelection.choices
-            else mapOf("default" to "Language default")
+            else mapOf("default" to uiContext.layoutLabel("default"))
         menu(
-            "Keyboard layout",
-            choices.map { (key, label) ->
-                label to
+            uiText(R.string.keyboard_layout),
+            choices.map { (key, _) ->
+                uiContext.layoutLabel(key) to
                     {
                         selection.selectLayout(key)
                         applySelection()
                     }
             },
-            KeyboardSelection.choices[layoutOverride],
+            uiContext.layoutLabel(layoutOverride),
         )
     }
 
@@ -758,7 +938,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     private fun applySelection() {
-        if (!::keyboard.isInitialized) return
+        if (destroyed || !::keyboard.isInitialized) return
         val next = selection.current()
         if (next.language.code == language.code && next.layout == layoutOverride) return
         if (keyboard.hasActiveInteraction) {
@@ -790,7 +970,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         if (!::keyboard.isInitialized || !keyboard.isAttachedToWindow) return
         dismissPopup()
         val column =
-            LinearLayout(this).apply {
+            LinearLayout(uiContext).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
             }
@@ -799,7 +979,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 setBackgroundDrawable(
                     android.graphics.drawable.GradientDrawable().apply {
                         setColor(keyboard.theme.deck)
-                        cornerRadius = dp(NativeUiTokens.controlCornerDp).toFloat()
+                        cornerRadius = dp(NativeUiTokens.imeMenuPanelCornerDp).toFloat()
                         setStroke(dp(1), keyboard.theme.border)
                     }
                 )
@@ -808,12 +988,12 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                 inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             }
         val header =
-            LinearLayout(this).apply {
+            LinearLayout(uiContext).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 isBaselineAligned = false
             }
         header.addView(
-            android.widget.TextView(this).apply {
+            android.widget.TextView(uiContext).apply {
                 text = title
                 textSize = 18f
                 gravity = Gravity.CENTER_VERTICAL
@@ -823,15 +1003,15 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             LinearLayout.LayoutParams(0, dp(48), 1f).apply { gravity = Gravity.CENTER_VERTICAL },
         )
         header.addView(
-            chip("Close") { window.dismiss() },
+            menuChip(uiText(R.string.action_close)) { window.dismiss() },
             LinearLayout.LayoutParams(dp(76), dp(48)),
         )
         column.addView(header)
         actions.chunked(2).forEach { items ->
-            val row = LinearLayout(this).apply { isBaselineAligned = false }
+            val row = LinearLayout(uiContext).apply { isBaselineAligned = false }
             items.forEach { (label, action) ->
                 row.addView(
-                    chip(label) {
+                    menuChip(label) {
                             window.dismiss()
                             action()
                         }
@@ -847,10 +1027,11 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
                     },
                 )
             }
-            if (items.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            if (items.size == 1) row.addView(View(uiContext), LinearLayout.LayoutParams(0, 1, 1f))
             column.addView(row)
         }
         popup = window
+        window.setOnDismissListener { if (popup === window) popup = null }
         window.showAtLocation(
             keyboard,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
@@ -865,7 +1046,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
     }
 
     private fun openPicker(mode: String) {
-        if (!::root.isInitialized || editorPolicy.password) return
+        if (!::root.isInitialized || editorPolicy.password || editorPolicy.raw) return
         requestUi(UiEvent.OpenBrowser(SymbolSection.fromMode(mode)))
     }
 
@@ -881,7 +1062,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
 
     private fun settleUi() {
         settleScheduled = false
-        if (!::keyboard.isInitialized) return
+        if (destroyed || !::keyboard.isInitialized) return
         if (keyboard.hasActiveInteraction) {
             settleScheduled = true
             keyboard.postDelayed(settleAction, 16)
@@ -944,7 +1125,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         pickerHeight = (keyboard.height + displayBar.height).coerceAtLeast(dp(180))
         val epoch = ui.state.editorEpoch
         val panel = SymbolPicker(
-            this, section.mode, keyboard.theme,
+            uiContext, section.mode, keyboard.theme,
             { value ->
                 if (ui.canInsertSymbol(epoch) && !editorPolicy.password && ui.state.mode is UiMode.Browsing) {
                     session.insertSymbol(value)
@@ -953,6 +1134,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             { if (ui.canInsertSymbol(epoch)) requestUi(UiEvent.Close) },
             startSearch = { if (ui.canInsertSymbol(epoch) && ui.state.mode is UiMode.Browsing) requestUi(UiEvent.OpenSearch) },
             onSectionChanged = { if (ui.canInsertSymbol(epoch)) ui.request(UiEvent.ChangeSection(SymbolSection.fromMode(it))) },
+            allowHistory = { editorPolicy.symbolHistoryAllowed },
         )
         picker = panel
         root.addView(panel, LinearLayout.LayoutParams(-1, pickerHeight))
@@ -963,7 +1145,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         removeFilteredPicker()
         val epoch = ui.state.editorEpoch
         val panel = SymbolPicker(
-            this, priority.mode, keyboard.theme,
+            uiContext, priority.mode, keyboard.theme,
             { value ->
                 if (ui.canInsertSymbol(epoch) && !editorPolicy.password && ui.state.mode is UiMode.Filtered)
                     session.insertSymbol(value)
@@ -973,6 +1155,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             startSearch = { if (ui.canInsertSymbol(epoch) && ui.state.mode is UiMode.Filtered) requestUi(UiEvent.OpenSearch) },
             onSectionChanged = { if (ui.canInsertSymbol(epoch)) ui.request(UiEvent.ChangeSection(SymbolSection.fromMode(it))) },
             searchQuery = draft.text,
+            allowHistory = { editorPolicy.symbolHistoryAllowed },
         )
         filteredPicker = panel
         root.addView(panel, LinearLayout.LayoutParams(-1, pickerHeight))
@@ -1015,7 +1198,7 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
             })
         queryConnection = connection
         querySession = TypingSession({ queryConnection }, recognitionCache, object : TypingSession.Observer {
-            override fun candidates(words: List<WordCandidate>, typedWord: String?) {
+            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) {
                 queryCandidates = words
                 renderStrip()
             }
@@ -1087,31 +1270,31 @@ class RatsKeyIme : InputMethodService(), GestureKeyboardView.Events, TypingSessi
         val queryLabel = if (first == last) snapshot.text.substring(0, cursor) + "│" + snapshot.text.substring(cursor)
             else snapshot.text.substring(0, first) + "⟦" + snapshot.text.substring(first, last) + "⟧" + snapshot.text.substring(last)
         val items = buildList {
-            add(KeyboardDisplayBar.Item("‹", { requestUi(UiEvent.Back) }, description = "Back to symbols"))
-            add(KeyboardDisplayBar.Item(queryLabel, {}, false, description = "Symbol search query: " + queryLabel))
+            add(KeyboardDisplayBar.Item("‹", { requestUi(UiEvent.Back) }, description = uiText(R.string.ime_back_to_symbols)))
+            add(KeyboardDisplayBar.Item(queryLabel, {}, false, description = uiText(R.string.ime_symbol_query_description, queryLabel)))
             if ((ui.state.mode as? UiMode.Searching)?.priority == SymbolSection.EMOTES && snapshot.text.isNotBlank())
-                add(KeyboardDisplayBar.Item("+ Save emote", { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text && !keyboard.hasActiveInteraction) { emotes.save(snapshot.text); if (searchUsed) searchPipeline.clear(); searchQueryChanged(snapshot.text) } }))
+                add(KeyboardDisplayBar.Item(uiText(R.string.ime_save_emote), { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text && !keyboard.hasActiveInteraction) { emotes.save(snapshot.text); if (searchUsed) searchPipeline.clear(); searchQueryChanged(snapshot.text) } }))
             if (queryCandidates.isNotEmpty()) {
-                add(KeyboardDisplayBar.Item("Words", {}, false, sectionHeading = true))
+                add(KeyboardDisplayBar.Item(uiText(R.string.ime_words), {}, false, sectionHeading = true))
                 queryCandidates.forEach { candidate ->
                     add(KeyboardDisplayBar.Item(candidate.word, { if (queryConnection === connection && ui.state.searchRevision == revision && connection.text == snapshot.text && !keyboard.hasActiveInteraction) querySession?.choose(candidate) }))
                 }
             }
             searchGroups.takeIf { resultQuery == snapshot.text }.orEmpty().forEach { group ->
-                add(KeyboardDisplayBar.Item(group.section.mode.replaceFirstChar { it.uppercase() }, {}, false, sectionHeading = true))
+                add(KeyboardDisplayBar.Item(uiContext.symbolSectionLabel(group.section), {}, false, sectionHeading = true))
                 if (group.entries.isEmpty())
-                    add(KeyboardDisplayBar.Item(if (group.unavailable) "Unavailable" else "No matches", {}, false))
+                    add(KeyboardDisplayBar.Item(if (group.unavailable) uiText(R.string.symbol_unavailable) else uiText(R.string.ime_no_matches), {}, false))
                 // The strip is a preview; Enter opens the full independently paged grid.
                 group.entries.take(12).forEach { entry ->
                     add(KeyboardDisplayBar.Item(entry.text, {
                         if (ui.canInsertSymbol(epoch) && ui.state.searchRevision == revision && queryConnection === connection && connection.text == snapshot.text && !editorPolicy.password && !keyboard.hasActiveInteraction) {
-                            if (session.insertSymbol(entry.text))
+                            if (session.insertSymbol(entry.text) && editorPolicy.symbolHistoryAllowed)
                                 recents.record(group.section.mode, entry)
                         }
                     }, description = entry.description, symbolResult = group.section != SymbolSection.EMOTES))
                 }
             }
-            if (searchPending) add(KeyboardDisplayBar.Item("Searching…", {}, false))
+            if (searchPending) add(KeyboardDisplayBar.Item(uiText(R.string.ime_searching), {}, false))
         }
         displayBar.appearance(keyboard.theme, keyboard.typography)
         displayBar.render(KeyboardDisplayBar.Mode.SEARCH, items, preservePosition)

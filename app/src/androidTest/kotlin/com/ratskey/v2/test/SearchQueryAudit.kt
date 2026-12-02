@@ -4,12 +4,16 @@ import android.content.Context
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.os.Build
 import com.ratskey.engine.WordCandidate
 import com.ratskey.v2.data.DictionaryRepository
 import com.ratskey.v2.ime.FormattingOptions
 import com.ratskey.v2.ime.RecognitionCache
 import com.ratskey.v2.ime.TypingPreferences
 import com.ratskey.v2.ime.TypingSession
+import com.ratskey.v2.ime.DictionaryWordOffer
 import com.ratskey.v2.layout.LayoutRepository
 import android.view.inputmethod.ExtractedTextRequest
 import com.ratskey.v2.ime.SearchQueryConnection
@@ -44,6 +48,96 @@ internal object SearchQueryAudit {
         query.flushChanges()
         check(changes.size == count)
         verifySessionIsolation(context)
+        verifyRecovery(context)
+    }
+
+    /** Rejection is not authorization to resend a word or to write through a new owner. */
+    private fun verifyRecovery(context: Context) {
+        val language = LayoutRepository(context).language("en")
+        val cache = RecognitionCache(DictionaryRepository(context))
+        val first = SearchQueryConnection(context)
+        val replacement = SearchQueryConnection(context)
+        val composed = mutableListOf<String>()
+        var rejectCompose = true
+        var rejectFinish = false
+        val editor = object : InputConnectionWrapper(first, false) {
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                composed += text.toString()
+                return !rejectCompose && super.setComposingText(text, newCursorPosition)
+            }
+
+            override fun finishComposingText(): Boolean = !rejectFinish && super.finishComposingText()
+        }
+        var active: InputConnection = editor
+        val session = TypingSession({ active }, cache, object : TypingSession.Observer {
+            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) = Unit
+            override fun autoCapitalize(enabled: Boolean) = Unit
+        })
+        fun info(cursor: Int = 0) = EditorInfo().apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            initialSelStart = cursor
+            initialSelEnd = cursor
+        }
+        try {
+            session.begin(info(), language)
+            session.explicitText("a")
+            check(first.text.isEmpty() && composed == listOf("a"))
+            rejectCompose = false
+            rejectFinish = true
+            session.explicitText("b")
+            check(first.text.isEmpty() && composed == listOf("a")) { "Recovery wrote while span remained uncertain" }
+            rejectFinish = false
+            session.explicitText("c")
+            check(first.text == "c" && composed == listOf("a", "c")) { "Rejected prefix was replayed" }
+            // A rejected finalization must not let the delimiter overwrite the pending span.
+            rejectFinish = true
+            session.punctuation(' ')
+            check(first.text == "c")
+            rejectFinish = false
+            session.explicitText("d")
+            check(first.text == "cd") { "Failed finalization lost committed text" }
+            active = replacement
+            check(!session.resume(info(2), language))
+            session.explicitText("ignored")
+            check(replacement.text.isEmpty())
+            // A real restart with a fresh wrapper and exactly the verified
+            // existing composition is safe; no old prefix is duplicated.
+            active = InputConnectionWrapper(first, false)
+            check(session.resume(info(2), language))
+            session.explicitText("e")
+            check(first.text == "cde")
+            active = replacement
+            session.begin(info(), language)
+            session.explicitText("z")
+            session.punctuation(' ')
+            session.punctuation(' ')
+            check(replacement.text == "z. ") { "Double-space verified replacement did not work" }
+            // A selected-text read can return after focus changes. It must not
+            // authorize a context-menu operation against the former owner.
+            var copyAttempts = 0
+            active = object : InputConnectionWrapper(first, false) {
+                override fun getSelectedText(flags: Int): CharSequence {
+                    active = replacement
+                    return "synthetic selection"
+                }
+
+                override fun performContextMenuAction(id: Int): Boolean {
+                    copyAttempts++
+                    return true
+                }
+            }
+            session.begin(info(), language)
+            check(!session.copy() && copyAttempts == 0)
+            if (Build.VERSION.SDK_INT >= 24) {
+                replacement.closeConnection()
+                check(replacement.text.isEmpty() && replacement.getEditable() == null)
+            }
+        } finally {
+            session.end()
+            first.close()
+            replacement.close()
+            cache.close()
+        }
     }
 
     private fun verifySessionIsolation(context: Context) {
@@ -51,7 +145,7 @@ internal object SearchQueryAudit {
         val geometry = LayoutRepository(context).build(language.alpha, 1080, 140).geometry
         val cache = RecognitionCache(DictionaryRepository(context))
         val observer = object : TypingSession.Observer {
-            override fun candidates(words: List<WordCandidate>, typedWord: String?) = Unit
+            override fun candidates(words: List<WordCandidate>, typedWord: DictionaryWordOffer?) = Unit
             override fun autoCapitalize(enabled: Boolean) = Unit
         }
         val hostConnection = SearchQueryConnection(context)
@@ -89,8 +183,9 @@ internal object SearchQueryAudit {
             query.selectTrackpad(true)
             check(query.moveTrackpad(-24f, 0f, 1f))
             query.endTrackpad()
-            check(queryConnection.snapshot().selectionStart == 1)
-            check(queryConnection.snapshot().selectionEnd == 3)
+            // Selection.start is the directional anchor, including backwards selections.
+            check(queryConnection.snapshot().selectionStart == 3)
+            check(queryConnection.snapshot().selectionEnd == 1)
             query.insertAlternate("X")
             check(queryConnection.text == "sXle")
             check(hostConnection.text == "before漢字. 🐈🙂")

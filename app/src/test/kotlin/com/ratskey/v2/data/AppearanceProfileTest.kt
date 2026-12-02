@@ -70,6 +70,40 @@ class AppearanceProfileTest {
         assertEquals(2f, glow.copy(radiusDp = Float.NaN).normalized().radiusDp)
     }
 
+    @Test fun independentLanguageFontsInheritAndDoNotMutateOtherRoles() {
+        val base = AppearanceProfile(keyFont = FontChoice("courier-prime"), candidateFont = FontChoice("inter"))
+        val ar = FontChoice("amiri")
+        val de = FontChoice("lora")
+        val profile = base.withLanguageFonts("ar", LanguageFontOverride(keyFont = ar))
+            .withLanguageFonts("de", LanguageFontOverride(candidateFont = de))
+        assertEquals(ar, profile.keyFontFor("ar"))
+        assertEquals(base.candidateFont, profile.candidateFontFor("ar"))
+        assertEquals(base.keyFont, profile.keyFontFor("de"))
+        assertEquals(de, profile.candidateFontFor("de"))
+        assertEquals(base.keyFont, profile.keyFontFor("en"))
+        val theme = KeyboardTheme.carbon().copy(appearance = profile)
+        assertEquals(ar, theme.forTypingLanguage("ar").appearance.keyFont)
+        assertEquals(base.keyFont, theme.forTypingLanguage("en").appearance.keyFont)
+        assertEquals(profile, theme.appearance)
+        assertEquals(base.withLanguageFonts("de", LanguageFontOverride(candidateFont = de)),
+            profile.withLanguageFonts("ar", LanguageFontOverride()))
+        assertEquals(base, base.withLanguageFonts("../invalid", LanguageFontOverride(ar)))
+    }
+
+    @Test fun languageFontsNormalizeBoundsAndRemoveEmptyOverrides() {
+        val raw = AppearanceProfile(languageFonts = mapOf(
+            "ar" to LanguageFontOverride(FontChoice("../bad", 999)),
+            "en" to LanguageFontOverride(),
+            "bad/code" to LanguageFontOverride(FontChoice("inter")),
+        ) + (0..45).associate { "xx-${it.toString().padStart(2, '0')}" to LanguageFontOverride(FontChoice("inter")) })
+        val cleaned = raw.normalized()
+        assertEquals(32, cleaned.languageFonts.size)
+        assertEquals(FontChoice("system", 900), cleaned.keyFontFor("ar"))
+        assertFalse(cleaned.languageFonts.containsKey("en"))
+        assertFalse(cleaned.languageFonts.containsKey("bad/code"))
+        assertEquals(cleaned, cleaned.normalized())
+    }
+
     @Test fun allTrailStylesHaveStableNames() {
         assertEquals(setOf("CLASSIC", "NEON", "DOTTED", "SPARKLES", "CHARACTERS", "EMOJI", "COMET", "RAINBOW", "OFF"), TrailStyle.entries.map { it.name }.toSet())
     }

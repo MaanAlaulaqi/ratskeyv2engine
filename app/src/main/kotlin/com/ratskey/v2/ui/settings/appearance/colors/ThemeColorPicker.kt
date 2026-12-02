@@ -1,12 +1,27 @@
-package com.ratskey.v2.ui
+package com.ratskey.v2.ui.settings.appearance.colors
+
+import com.ratskey.v2.R
+import com.ratskey.v2.ui.settings.designsystem.SettingsChrome
 
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.*
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
 import android.view.MotionEvent
+import android.view.WindowManager
 import android.view.View
 import android.widget.*
 import kotlin.math.roundToInt
+
+/** Reserve the top of normal portrait layouts for the pinned keyboard preview. On
+ * the editor's compact layouts the preview scrolls, so controls can use more height. */
+internal fun appearancePickerHeight(context: Context): Int {
+    val configuration = context.resources.configuration
+    val compact = configuration.screenHeightDp < 560 || configuration.fontScale > 1.2f
+    return (context.resources.displayMetrics.heightPixels * if (compact) .66f else .55f).roundToInt()
+}
 
 /** HSV touch plane, hue slider, optional stop opacity and exact ARGB input. */
 internal fun pickThemeColor(
@@ -14,8 +29,10 @@ internal fun pickThemeColor(
     title: String,
     initial: Int,
     opacity: Boolean,
+    onPreview: ((Int) -> Unit)? = null,
     onColor: (Int) -> Unit,
-) {
+): AlertDialog {
+    val chrome = SettingsChrome(context)
     val d = context.resources.displayMetrics.density
     fun dp(n: Int) = (n * d).roundToInt()
     val hsv = FloatArray(3).also { Color.colorToHSV(initial, it) }
@@ -24,33 +41,48 @@ internal fun pickThemeColor(
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(12))
+            setBackgroundColor(chrome.tokens.dialogSurface)
         }
     val swatch = View(context)
     val exact =
         EditText(context).apply {
             setSingleLine(true)
+            setTextColor(chrome.tokens.primaryText)
+            setHintTextColor(chrome.tokens.mutedText)
             hint = if (opacity) "#AARRGGBB" else "#RRGGBB"
             inputType = android.text.InputType.TYPE_CLASS_TEXT
         }
-    val sliders = mutableMapOf<String, SeekBar>()
+    val sliders = mutableMapOf<Int, SeekBar>()
+    var syncingExact = false
     fun current() = Color.HSVToColor(alpha, hsv)
-    fun refresh() {
-        swatch.setBackgroundColor(current())
-        sliders["Hue"]?.progress = hsv[0].toInt()
-        sliders["Saturation"]?.progress = (hsv[1] * 100).roundToInt()
-        sliders["Brightness"]?.progress = (hsv[2] * 100).roundToInt()
-        sliders["Opacity"]?.progress = alpha
-        exact.setText(
-            if (opacity) String.format("#%08X", current())
-            else String.format("#%06X", current() and 0xffffff)
-        )
+    fun parsedExact(): Int? = runCatching { Color.parseColor(exact.text.toString().trim()) }
+        .getOrNull()?.let { if (opacity) it else it or 0xff000000.toInt() }
+    fun refresh(updateExact: Boolean = true, previewColor: Int = current()) {
+        swatch.setBackgroundColor(previewColor)
+        sliders[R.string.color_hue]?.progress = hsv[0].toInt()
+        sliders[R.string.color_saturation]?.progress = (hsv[1] * 100).roundToInt()
+        sliders[R.string.color_brightness]?.progress = (hsv[2] * 100).roundToInt()
+        sliders[R.string.color_opacity]?.progress = alpha
+        onPreview?.invoke(previewColor)
+        if (updateExact) {
+            syncingExact = true
+            try {
+                exact.setText(
+                    if (opacity) String.format("#%08X", previewColor)
+                    else String.format("#%06X", previewColor and 0xffffff)
+                )
+                exact.error = null
+            } finally {
+                syncingExact = false
+            }
+        }
     }
     val plane =
         object : View(context) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
             init {
-                contentDescription = "Saturation and brightness color picker"
+                contentDescription = context.getString(R.string.color_saturation_and_brightness_color_picker)
             }
 
             override fun onDraw(c: Canvas) {
@@ -106,12 +138,13 @@ internal fun pickThemeColor(
                 return true
             }
         }
-    fun slider(label: String, max: Int, value: Int, change: (Int) -> Unit) {
-        box.addView(TextView(context).apply { text = label })
+    fun slider(labelRes: Int, max: Int, value: Int, change: (Int) -> Unit) {
+        val label = context.getString(labelRes)
+        box.addView(TextView(context).apply { text = label; setTextColor(chrome.tokens.primaryText) })
         box.addView(
             SeekBar(context).apply {
                 contentDescription = label
-                sliders[label] = this
+                sliders[labelRes] = this
                 this.max = max
                 progress = value
                 setOnSeekBarChangeListener(
@@ -137,27 +170,53 @@ internal fun pickThemeColor(
         )
     }
     box.addView(plane, LinearLayout.LayoutParams(-1, dp(180)))
-    slider("Hue", 359, hsv[0].toInt()) { hsv[0] = it.toFloat() }
-    slider("Saturation", 100, (hsv[1] * 100).roundToInt()) { hsv[1] = it / 100f }
-    slider("Brightness", 100, (hsv[2] * 100).roundToInt()) { hsv[2] = it / 100f }
-    if (opacity) slider("Opacity", 255, alpha) { alpha = it }
+    slider(R.string.color_hue, 359, hsv[0].toInt()) { hsv[0] = it.toFloat() }
+    slider(R.string.color_saturation, 100, (hsv[1] * 100).roundToInt()) { hsv[1] = it / 100f }
+    slider(R.string.color_brightness, 100, (hsv[2] * 100).roundToInt()) { hsv[2] = it / 100f }
+    if (opacity) slider(R.string.color_opacity, 255, alpha) { alpha = it }
     box.addView(swatch, LinearLayout.LayoutParams(-1, dp(38)))
     box.addView(exact)
     refresh()
+    exact.addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        override fun afterTextChanged(s: Editable?) {
+            if (syncingExact) return
+            val entered = parsedExact() ?: return
+            Color.colorToHSV(entered, hsv)
+            alpha = Color.alpha(entered)
+            exact.error = null
+            // Update visual controls and temporary keyboard preview without replacing
+            // the user's text or moving the cursor as they type.
+            refresh(updateExact = false, previewColor = entered)
+            plane.invalidate()
+        }
+    })
     val dialog =
         AlertDialog.Builder(context)
             .setTitle(title)
             .setView(ScrollView(context).apply { addView(box) })
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Apply", null)
+            .setNegativeButton(context.getString(R.string.action_cancel), null)
+            .setPositiveButton(context.getString(R.string.action_apply), null)
             .create()
     dialog.show()
-    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-        runCatching { Color.parseColor(exact.text.toString().trim()) }
-            .onSuccess {
-                onColor(if (opacity) it else it or 0xff000000.toInt())
-                dialog.dismiss()
-            }
-            .onFailure { exact.error = "Enter a valid hex color" }
+    chrome.styleDialog(dialog)
+    // Preserve the pinned keyboard preview above color pickers as well as role sheets.
+    dialog.window?.apply {
+        clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        setDimAmount(0f)
+        setGravity(Gravity.BOTTOM)
+        setLayout(WindowManager.LayoutParams.MATCH_PARENT, appearancePickerHeight(context))
+        setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
     }
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val entered = parsedExact()
+        if (entered == null) exact.error = context.getString(R.string.color_enter_a_valid_hex_color)
+        else {
+            onColor(entered)
+            dialog.dismiss()
+        }
+    }
+    return dialog
 }

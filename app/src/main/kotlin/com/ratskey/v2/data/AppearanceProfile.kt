@@ -12,6 +12,7 @@ data class AppearanceProfile(
     val secondTrail: TrailSettings = TrailSettings(color = 0xffbf8cff.toInt()),
     val reducedMotion: Boolean = false,
     val textGlow: TextGlow = TextGlow(),
+    val languageFonts: Map<String, LanguageFontOverride> = emptyMap(),
 ) {
     fun normalized() = copy(
         typography = typography?.normalized(),
@@ -21,10 +22,40 @@ data class AppearanceProfile(
         firstTrail = firstTrail.normalized(),
         secondTrail = secondTrail.normalized(),
         textGlow = textGlow.normalized(),
+        languageFonts = languageFonts.asSequence()
+            .filter { validFontLanguage(it.key) && !it.value.empty }
+            .take(MAX_FONT_LANGUAGES).associate { it.key to it.value.normalized() },
     )
+
+    fun keyFontFor(code: String) = languageFonts[code]?.keyFont ?: keyFont
+    fun candidateFontFor(code: String) = languageFonts[code]?.candidateFont ?: candidateFont
+
+    fun withLanguageFonts(code: String, override: LanguageFontOverride): AppearanceProfile {
+        if (!validFontLanguage(code)) return this
+        return copy(languageFonts = if (override.empty) languageFonts - code else languageFonts + (code to override)).normalized()
+    }
 
     fun trail(index: Int): TrailSettings = if (index % 2 == 0) firstTrail else secondTrail
 }
+
+internal const val MAX_FONT_LANGUAGES = 32
+private val fontLanguagePattern = Regex("[a-z]{2,8}(-[a-z0-9]{2,8})*")
+internal fun validFontLanguage(code: String) = code.length <= 24 && fontLanguagePattern.matches(code)
+
+/** Each null role independently inherits the profile-wide default. */
+data class LanguageFontOverride(val keyFont: FontChoice? = null, val candidateFont: FontChoice? = null) {
+    val empty get() = keyFont == null && candidateFont == null
+    fun normalized() = copy(keyFont = keyFont?.normalized(), candidateFont = candidateFont?.normalized())
+}
+
+/** Rendering projection only: storage and editor drafts retain the entire profile. */
+internal fun KeyboardTheme.forTypingLanguage(code: String): KeyboardTheme =
+    if (appearance.languageFonts.isEmpty()) this
+    else copy(appearance = appearance.copy(
+        keyFont = appearance.keyFontFor(code),
+        candidateFont = appearance.candidateFontFor(code),
+        languageFonts = emptyMap(),
+    ))
 
 /** Opt-in visual-only text shadow; old profiles render exactly as before. */
 data class TextGlow(

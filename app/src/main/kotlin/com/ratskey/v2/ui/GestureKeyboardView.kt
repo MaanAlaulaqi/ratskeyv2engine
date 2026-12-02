@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -57,6 +59,12 @@ class GestureKeyboardView(
 
         fun editingGesturesEnabled(): Boolean = false
 
+        fun punctuationGestureEnabled(): Boolean = editingGesturesEnabled()
+
+        fun resizeGestureEnabled(): Boolean = editingGesturesEnabled()
+
+        fun trackpadGestureEnabled(): Boolean = true
+
         fun punctuationLabel(value: Char): Char = value
 
         fun onPunctuation(value: Char) {}
@@ -112,8 +120,8 @@ class GestureKeyboardView(
         KeyboardAccessibilityProvider(
             this,
             keys = { display?.keys.orEmpty() },
-            label = { key -> KeyboardAccessibilityProvider.accessibleLabel(
-                key, label(key, events.capital()), events.shiftMode().name.lowercase()) },
+            label = { key -> KeyboardAccessibilityProvider.accessibleLabel(context,
+                key, label(key, events.capital()), events.shiftMode()) },
             canActivate = { !hasActiveInteraction },
             click = { key ->
                 if (hasActiveInteraction) false else {
@@ -165,6 +173,9 @@ class GestureKeyboardView(
     private val finishedTrails = mutableListOf<FinishedTrail>()
     private var trailIndex = 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trackpadGridPaint = Paint()
+    private val trackpadGridClip = Path()
+    private val trackpadOverlay = RectF()
     private val labelMeasure = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fonts = FontRepository(context)
     private val labelBounds = Rect()
@@ -192,9 +203,9 @@ class GestureKeyboardView(
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             val next =
                 when (events.shiftMode()) {
-                    ShiftMode.OFF -> "Lowercase"
-                    ShiftMode.ONCE -> "Shift on"
-                    ShiftMode.LOCKED -> "Caps lock on"
+                    ShiftMode.OFF -> context.getString(R.string.access_lowercase)
+                    ShiftMode.ONCE -> context.getString(R.string.access_shift_on)
+                    ShiftMode.LOCKED -> context.getString(R.string.access_caps_lock_on)
                 }
             if (stateDescription != next) stateDescription = next
         }
@@ -250,7 +261,7 @@ class GestureKeyboardView(
     private fun screenBudget(): Int = KeyboardHeightPolicy.screenBudgetPx(
         resources.displayMetrics.heightPixels,
         resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
-        (NativeUiTokens.toolbarHeightDp * density).roundToInt(),
+        (NativeUiTokens.keyboardToolbarBudgetDp * density).roundToInt(),
     )
 
     private fun retryHeightLayout() {
@@ -299,7 +310,8 @@ class GestureKeyboardView(
     private var deckShader: Shader? = null
 
     init {
-        contentDescription = "RatsKey gesture keyboard"
+        contentDescription = context.getString(R.string.access_ratskey_gesture_keyboard)
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         trailRenderer.prepare(trailAppearance.firstTrail)
         trailRenderer.prepare(trailAppearance.secondTrail)
@@ -331,9 +343,9 @@ class GestureKeyboardView(
         val portrait =
             resources.configuration.orientation !=
                 android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        val minHeight = ((if (portrait) 1.45f else 1.14f) * dpi / 4).toInt()
-        val maxHeight = (metrics.heightPixels * (if (portrait) 0.45f else 0.53f) / 4).toInt()
-        val automaticRowHeight = minOf(maxOf((55 * density).roundToInt(), minHeight), maxHeight.coerceAtLeast(1))
+        val automaticRowHeight = KeyboardHeightPolicy.automaticRowHeightPx(
+            density, dpi, metrics.heightPixels, portrait,
+        )
         val nextRowHeight =
             previewHeightDp?.let {
                 (it * density / layouts.rowCount(displayName)).roundToInt().coerceAtLeast(1)
@@ -486,6 +498,32 @@ class GestureKeyboardView(
         return KeyText(TextVisual(text, labelMeasure.textSize, baseline, face), hint)
     }
 
+    private fun drawTrackpadGrid(canvas: Canvas, radius: Float) {
+        val phase = trackpad.gridPhase(reducedTrailMotion())
+        val spacing = (24 * density).coerceAtLeast(1f)
+        trackpadGridClip.reset()
+        trackpadGridClip.addRoundRect(trackpadOverlay, radius, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(trackpadGridClip)
+        // Filled, pixel-aligned 1px strips avoid fuzzy/doubled strokes on high-DPI screens.
+        trackpadGridPaint.color = theme.text
+        trackpadGridPaint.alpha = (Color.alpha(theme.text) * .19f).toInt()
+        var x = trackpadOverlay.left + phase.x * spacing
+        while (x <= trackpadOverlay.right) {
+            val pixel = x.toInt().toFloat()
+            canvas.drawRect(pixel, trackpadOverlay.top, pixel + 1f, trackpadOverlay.bottom, trackpadGridPaint)
+            x += spacing
+        }
+        var y = trackpadOverlay.top + phase.y * spacing
+        while (y <= trackpadOverlay.bottom) {
+            val pixel = y.toInt().toFloat()
+            canvas.drawRect(trackpadOverlay.left, pixel, trackpadOverlay.right, pixel + 1f, trackpadGridPaint)
+            y += spacing
+        }
+        canvas.restore()
+        if (phase.animating) postInvalidateOnAnimation()
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(theme.deck)
         deckShader?.let {
@@ -498,21 +536,17 @@ class GestureKeyboardView(
         if (isTrackpadActive) {
             paint.style = Paint.Style.FILL
             paint.color = theme.function
-            canvas.drawRoundRect(
-                4 * density,
-                4 * density,
-                width - 4 * density,
-                height - 4 * density,
-                NativeUiTokens.controlCornerDp * density,
-                NativeUiTokens.controlCornerDp * density,
-                paint,
-            )
+            val inset = 4 * density
+            val radius = NativeUiTokens.trackpadOverlayCornerDp * density
+            trackpadOverlay.set(inset, inset, width - inset, height - inset)
+            canvas.drawRoundRect(trackpadOverlay, radius, radius, paint)
+            drawTrackpadGrid(canvas, radius)
             paint.color = theme.text
             paint.textAlign = Paint.Align.CENTER
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 16 * density
             canvas.drawText(
-                if (trackpad.selecting) "Selecting text" else "Cursor control",
+                if (trackpad.selecting) context.getString(R.string.access_selecting_text) else context.getString(R.string.access_cursor_control),
                 width / 2f,
                 height / 2f - (paint.ascent() + paint.descent()) / 2,
                 paint,
@@ -690,9 +724,9 @@ class GestureKeyboardView(
         }
         val hold = Runnable {
             if (active[id] !== pointer || active.size != 1) return@Runnable
-            if (key.spec.code == 46 && events.editingGesturesEnabled()) {
+            if (key.spec.code == 46 && events.punctuationGestureEnabled()) {
                 // The field may override the hold (e.g. URL domain picker), while a
-                // quick directional period gesture still works in every non-password field.
+                // quick directional period gesture remains independent of word deletion.
                 if (events.onLongPress(key, capital)) {
                     pointer.consumed = true
                     session.discard(id)
@@ -702,7 +736,7 @@ class GestureKeyboardView(
                 pointer.consumed = true
                 events.onDeleteWord(false)
                 events.onFeedback(FeedbackEvent.HOLD)
-            } else if (key.spec.code == 32) {
+            } else if (key.spec.code == 32 && events.trackpadGestureEnabled()) {
                 pointer.consumed = true
                 session.discard(id)
                 if (
@@ -832,19 +866,19 @@ class GestureKeyboardView(
         pointer.hold?.let { removeCallbacks(it) }
         val x = event.getX(index)
         val y = event.getY(index)
-        if (!pointer.consumed && pointer.shortcutEligible && events.editingGesturesEnabled()) {
+        if (!pointer.consumed && pointer.shortcutEligible) {
             val dx = x - pointer.x
             val dy = y - pointer.y
             val unit = pointer.key.geometry.width / 2f
             when (pointer.key.spec.code) {
                 -5 ->
-                    if (EditingGestures.deletesWord(dx, dy, unit)) {
+                    if (events.editingGesturesEnabled() && EditingGestures.deletesWord(dx, dy, unit)) {
                         pointer.consumed = true
                         events.onDeleteWord(true)
-                    } else if (KeyboardHeightPolicy.isResizeDrag(dx, dy, unit) && events.onResizeKeyboard(dy)) {
+                    } else if (events.resizeGestureEnabled() && KeyboardHeightPolicy.isResizeDrag(dx, dy, unit) && events.onResizeKeyboard(dy)) {
                         pointer.consumed = true
                     }
-                46 -> {
+                46 -> if (events.punctuationGestureEnabled()) {
                     val value = EditingGestures.punctuation(dx, dy, unit)
                     if (pointer.punctuationPreview || value != '.') {
                         pointer.consumed = true

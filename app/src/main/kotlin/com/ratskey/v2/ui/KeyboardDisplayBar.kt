@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -24,6 +26,10 @@ import com.ratskey.v2.data.FontRepository
 /** Independent idle tools and a flat, ranked candidate strip. Reuses cells on each recognition. */
 internal class KeyboardDisplayBar(context: Context) :
     LinearLayout(context) {
+    companion object {
+        const val SYSTEM_CONTROLS_KEY = "show_system_controls_page"
+    }
+
     data class Item(
         val label: String,
         val action: () -> Unit,
@@ -31,6 +37,7 @@ internal class KeyboardDisplayBar(context: Context) :
         val description: String? = null,
         val sectionHeading: Boolean = false,
         val symbolResult: Boolean = false,
+        val saveWord: Boolean = false,
     )
 
     enum class Mode {
@@ -63,6 +70,7 @@ internal class KeyboardDisplayBar(context: Context) :
             addView(suggestions, FrameLayout.LayoutParams(-2, -1))
         }
     private val searchPrefix = LinearLayout(context).apply {
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
@@ -131,18 +139,16 @@ internal class KeyboardDisplayBar(context: Context) :
         if (next == page) return false
         page = next
         renderTools(toolPages)
-        tools.announceForAccessibility("Toolbar page ${page + 1} of ${toolPages.size}")
+        tools.announceForAccessibility(context.getString(R.string.toolbar_page, page + 1, toolPages.size))
         return true
     }
 
     fun render(nextMode: Mode, items: List<Item>, preservePosition: Boolean = false) {
         val palette = theme ?: return
         if (mode != nextMode) {
-            if (mode == Mode.SEARCH) {
-                // Recycled views must not retain transient query text or click closures.
-                pool.forEach(::scrubCell)
-                previousLabels = emptyList()
-            }
+            // Recycled views must not retain prior editor text or click closures.
+            pool.forEach(::scrubCell)
+            previousLabels = emptyList()
             tools.removeAllViews()
             suggestions.removeAllViews()
             searchPrefix.removeAllViews()
@@ -151,6 +157,7 @@ internal class KeyboardDisplayBar(context: Context) :
         tools.visibility = if (mode == Mode.TOOLS) View.VISIBLE else View.GONE
         searchPrefix.visibility = if (mode == Mode.SEARCH) View.VISIBLE else View.GONE
         scroll.visibility = if (mode == Mode.TOOLS) View.GONE else View.VISIBLE
+        val firstCandidate = items.indexOfFirst { !it.saveWord }
         for ((index, item) in items.withIndex()) {
             val pinned = mode == Mode.SEARCH && index < 2
             val parent = if (pinned) searchPrefix else if (mode == Mode.TOOLS) tools else suggestions
@@ -178,7 +185,8 @@ internal class KeyboardDisplayBar(context: Context) :
                 params.weight = weight
                 cell.layoutParams = params
             }
-            val primary = mode == Mode.CANDIDATES && index == 0 && !item.label.startsWith("+ ")
+            val primary = mode == Mode.CANDIDATES && index == firstCandidate
+            val saveWord = mode == Mode.CANDIDATES && item.saveWord
             cell.ellipsize = if (mode == Mode.SEARCH && index == 1) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
             cell.text = item.label
             cell.contentDescription = item.description ?: item.label
@@ -191,12 +199,12 @@ internal class KeyboardDisplayBar(context: Context) :
                     mode == Mode.SEARCH && index == 0 -> 24f
                     else -> typography.toolbarSp.toFloat()
                 }
-            val bold = primary || item.sectionHeading
+            val bold = primary || saveWord || item.sectionHeading
             cell.typeface = if (fonts.containsArabic(item.label)) {
                 if (bold) arabicEmphasisFont else arabicFont
             } else if (bold) emphasisFont else normalFont
             cell.setTextColor(when {
-                primary -> readableAccent(palette)
+                primary || saveWord -> readableAccent(palette)
                 item.sectionHeading -> tokens?.highlightText ?: palette.text
                 !item.enabled && mode == Mode.SEARCH -> tokens?.mutedText ?: palette.text
                 else -> palette.text
@@ -224,12 +232,18 @@ internal class KeyboardDisplayBar(context: Context) :
             cell.invalidate()
         }
         for (i in items.size until pool.size) {
-            if (mode == Mode.SEARCH) scrubCell(pool[i])
+            scrubCell(pool[i])
             pool[i].visibility = View.GONE
         }
         val labels = if (mode == Mode.SEARCH) items.drop(2).map { it.label } else items.map { it.label }
         if (!preservePosition && labels != previousLabels) scroll.scrollTo(0, 0)
         previousLabels = labels
+    }
+
+    fun clearRetainedItems() {
+        pool.forEach(::scrubCell)
+        previousLabels = emptyList()
+        toolPages = emptyList()
     }
 
     private fun scrubCell(cell: Cell) {
@@ -264,7 +278,7 @@ internal class KeyboardDisplayBar(context: Context) :
 
         init {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            contentDescription = "Swipeable keyboard toolbar"
+            contentDescription = context.getString(R.string.toolbar_swipeable_keyboard_toolbar)
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {

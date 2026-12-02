@@ -12,14 +12,18 @@ data class EditorPolicy(
     val address: Boolean = false,
     val suggestions: Boolean = !literal,
     val webAddress: Boolean = false,
+    val raw: Boolean = false,
+    val classless: Boolean = false,
+    val symbolHistoryAllowed: Boolean = false,
 ) {
     val editingGestures: Boolean
-        get() = !password
+        get() = !password && !raw
 
     companion object {
-        fun from(info: EditorInfo): EditorPolicy = from(info.inputType, info.imeOptions)
+        fun from(info: EditorInfo, rawLiteralMode: Boolean = false): EditorPolicy =
+            from(info.inputType, info.imeOptions, rawLiteralMode)
 
-        fun from(inputType: Int, imeOptions: Int): EditorPolicy {
+        fun from(inputType: Int, imeOptions: Int, rawLiteralMode: Boolean = false): EditorPolicy {
             val type = inputType and InputType.TYPE_MASK_CLASS
             val variation = inputType and InputType.TYPE_MASK_VARIATION
             val password =
@@ -43,9 +47,14 @@ data class EditorPolicy(
                         )
             val numeric = type == InputType.TYPE_CLASS_NUMBER || type == InputType.TYPE_CLASS_DATETIME
             val phone = type == InputType.TYPE_CLASS_PHONE
-            // Only the password and genuinely specialized numeric/phone layouts use raw commits.
-            // Unknown editor classes still get the available alphabetic gesture path.
-            val literal = password || numeric || phone
+            // Classless editors include terminals that support composing and contextual
+            // deletion even though they cannot advertise a normal text input class.
+            // Keep compatible swiping by default; an explicit preference can instead
+            // use immediate literal input for clients that do not support composing.
+            val classless = type !in setOf(InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_NUMBER,
+                InputType.TYPE_CLASS_DATETIME, InputType.TYPE_CLASS_PHONE)
+            val raw = classless && rawLiteralMode
+            val literal = password || numeric || phone || raw
             val suggestions =
                 !literal && inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0
             val learning =
@@ -60,6 +69,9 @@ data class EditorPolicy(
                 address,
                 suggestions,
                 address && variation == InputType.TYPE_TEXT_VARIATION_URI,
+                raw,
+                classless,
+                !password && !classless && imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0,
             )
         }
     }

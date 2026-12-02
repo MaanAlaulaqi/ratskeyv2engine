@@ -21,27 +21,27 @@ class FontRepository(context: Context) {
             ?: return system(normalized.weight)
         val weight = entry.supportedWeight(normalized.weight)
         val key = "${entry.id}:$weight"
-        synchronized(cache) {
-            cache.get(key)?.let { return it }
-            val loaded = runCatching {
-                if (Build.VERSION.SDK_INT >= 26 && entry.variableWeight) {
-                    Typeface.Builder(assets, entry.assetPath)
-                        .setFontVariationSettings("'wght' $weight")
-                        .setWeight(weight)
-                        .build() ?: Typeface.createFromAsset(assets, entry.assetPath)
-                } else if (Build.VERSION.SDK_INT >= 26) {
-                    Typeface.Builder(assets, entry.assetPath).setWeight(weight).build()
-                        ?: Typeface.createFromAsset(assets, entry.assetPath)
-                } else {
-                    // Older Android has no public variable-axis API. Use the original default
-                    // face where its loader supports it, otherwise the normal system fallback.
-                    Typeface.createFromAsset(assets, entry.assetPath)
-                }
-            }.getOrElse { system(weight) }
-            cache.put(key, loaded)
-            return loaded
-        }
+        return cachedFace(cache, key) { loadFace(entry, weight) } ?: system(weight)
     }
+
+    private fun loadFace(entry: FontEntry, weight: Int): Typeface? =
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && entry.variableWeight) {
+                Typeface.Builder(assets, entry.assetPath)
+                    .setFontVariationSettings("'wght' $weight")
+                    .setWeight(weight)
+                    .build() ?: Typeface.createFromAsset(assets, entry.assetPath)
+            } else if (Build.VERSION.SDK_INT >= 26) {
+                Typeface.Builder(assets, entry.assetPath).setWeight(weight).build()
+                    ?: Typeface.createFromAsset(assets, entry.assetPath)
+            } else {
+                // Older Android has no public variable-axis API. Use the original default
+                // face where its loader supports it, otherwise the normal system fallback.
+                Typeface.createFromAsset(assets, entry.assetPath)
+            }
+        } catch (_: Exception) {
+            null
+        }
 
     /**
      * Preserve a chosen face where possible; for Arabic, choose the bundled Noto fallback
@@ -113,5 +113,11 @@ class FontRepository(context: Context) {
         internal const val MAX_CACHED_FACES = 12
         private val cache = LruCache<String, Typeface>(MAX_CACHED_FACES)
         internal fun cachedFaceCount(): Int = synchronized(cache) { cache.size() }
+
+        /** A failed asset load is not a successful face; allow a later lookup to retry. */
+        internal fun cachedFace(cache: LruCache<String, Typeface>, key: String, load: () -> Typeface?): Typeface? =
+            synchronized(cache) {
+                cache.get(key) ?: load()?.also { cache.put(key, it) }
+            }
     }
 }

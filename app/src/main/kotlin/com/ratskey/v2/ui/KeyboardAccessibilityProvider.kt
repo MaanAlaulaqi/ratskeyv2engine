@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.content.Context
 import android.graphics.Rect
 import android.os.Bundle
@@ -94,7 +96,7 @@ internal class KeyboardAccessibilityProvider(
         info.setParent(host)
         info.packageName = host.context.packageName
         info.className = "android.widget.Button"
-        info.contentDescription = label(node.key).ifBlank { "Key" }
+        info.contentDescription = label(node.key).ifBlank { host.context.getString(R.string.access_key) }
         info.isPassword = sensitive()
         info.isEnabled = host.isEnabled
         info.isClickable = host.isEnabled
@@ -257,29 +259,33 @@ internal class KeyboardAccessibilityProvider(
         private const val INVALID = Int.MIN_VALUE
 
         /** Readable labels for standard modifiers and punctuation, without needing editor text. */
-        fun accessibleLabel(key: PositionedKey, visualLabel: String, shiftState: String): String =
+        fun accessibleLabel(context: android.content.Context, key: PositionedKey, visualLabel: String, shiftState: com.ratskey.v2.ime.ShiftMode): String =
             when (key.spec.code) {
-                -1 -> "Shift, $shiftState"
-                -2 -> if (visualLabel == "ABC") "Letters" else "Symbols and numbers"
-                -5 -> "Backspace"
-                -6 -> "Alternate symbols, $visualLabel"
-                -111 -> "Cursor left"
-                -112 -> "Cursor right"
-                -120 -> "Change language"
-                10 -> "Enter"
-                32 -> "Space"
-                33 -> "Exclamation mark"
-                34 -> "Quotation mark"
-                39 -> "Apostrophe"
-                44 -> "Comma"
-                46 -> "Period"
-                58 -> "Colon"
-                59 -> "Semicolon"
-                63 -> "Question mark"
+                -1 -> context.getString(R.string.access_shift_state, context.getString(when (shiftState) {
+                    com.ratskey.v2.ime.ShiftMode.OFF -> R.string.access_shift_off
+                    com.ratskey.v2.ime.ShiftMode.ONCE -> R.string.access_shift_once
+                    com.ratskey.v2.ime.ShiftMode.LOCKED -> R.string.access_shift_locked
+                }))
+                -2 -> if (key.spec.label == "ABC") context.getString(R.string.access_letters) else context.getString(R.string.access_symbols_numbers)
+                -5 -> context.getString(R.string.access_backspace)
+                -6 -> context.getString(R.string.access_alt_symbols, visualLabel)
+                -111 -> context.getString(R.string.access_cursor_left)
+                -112 -> context.getString(R.string.access_cursor_right)
+                -120 -> context.getString(R.string.access_change_language)
+                10 -> context.getString(R.string.access_enter)
+                32 -> context.getString(R.string.access_space)
+                33 -> context.getString(R.string.access_exclamation)
+                34 -> context.getString(R.string.access_quotation)
+                39 -> context.getString(R.string.access_apostrophe)
+                44 -> context.getString(R.string.access_comma)
+                46 -> context.getString(R.string.access_period)
+                58 -> context.getString(R.string.access_colon)
+                59 -> context.getString(R.string.access_semicolon)
+                63 -> context.getString(R.string.access_question_mark)
                 else -> visualLabel.ifBlank { key.spec.label }.ifBlank {
                     if (Character.isValidCodePoint(key.spec.code))
                         String(Character.toChars(key.spec.code))
-                    else "Function key"
+                    else context.getString(R.string.access_function_key)
                 }
             }
     }

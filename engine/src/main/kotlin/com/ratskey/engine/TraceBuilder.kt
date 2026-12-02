@@ -53,6 +53,8 @@ class TraceBuilder(
             times.add(time)
             return
         }
+        // Hold a possible reversal briefly: a confirmed corner is a landmark candidate,
+        // whereas transient coordinate noise should not create an extra key crossing.
         if (pending.isEmpty()) {
             if (isPathEvent(point, confirmed = false)) pending.add(point to time)
             else appendPoint(point, time)

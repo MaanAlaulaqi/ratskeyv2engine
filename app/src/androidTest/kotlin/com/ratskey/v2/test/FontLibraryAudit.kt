@@ -12,6 +12,8 @@ import com.ratskey.v2.data.FontCatalog
 import com.ratskey.v2.data.FontChoice
 import com.ratskey.v2.data.FontRepository
 import com.ratskey.v2.data.KeyboardTheme
+import com.ratskey.v2.data.LanguageFontOverride
+import com.ratskey.v2.data.forTypingLanguage
 import com.ratskey.v2.ime.ShiftMode
 import com.ratskey.v2.layout.LayoutRepository
 import com.ratskey.v2.layout.PositionedKey
@@ -23,6 +25,15 @@ import com.ratskey.v2.ui.TouchBatch
 /** Actual asset load and coverage checks plus unchanged geometry on an Android Canvas. */
 internal object FontLibraryAudit {
     fun run(context: Context) {
+        // Inject a failed load into an isolated cache. A fallback must not become
+        // a permanently cached success, and a successful retry should be reused.
+        val isolatedCache = android.util.LruCache<String, Typeface>(2)
+        var attempts = 0
+        check(FontRepository.cachedFace(isolatedCache, "face") { attempts++; null } == null)
+        check(isolatedCache.size() == 0)
+        check(FontRepository.cachedFace(isolatedCache, "face") { attempts++; Typeface.DEFAULT_BOLD } === Typeface.DEFAULT_BOLD)
+        check(FontRepository.cachedFace(isolatedCache, "face") { error("Reloaded successful face") } === Typeface.DEFAULT_BOLD)
+        check(attempts == 2)
         val repository = FontRepository(context)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         check(repository.resolve(FontChoice()) === Typeface.DEFAULT)
@@ -113,6 +124,25 @@ internal object FontLibraryAudit {
                 }
             }
         }
+        // App locale changes text direction of chrome, never physical keys or language codes.
+        val arabicContext = context.createConfigurationContext(android.content.res.Configuration(context.resources.configuration).apply {
+            setLocale(java.util.Locale.forLanguageTag("ar"))
+        })
+        check(arabicContext.getString(com.ratskey.v2.R.string.symbol_emoji) != context.getString(com.ratskey.v2.R.string.symbol_emoji))
+        check(arabicContext.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+        for (code in listOf("en", "ar")) {
+            val language = layouts.language(code)
+            val views = listOf(context, arabicContext).map { ctx ->
+                GestureKeyboardView(ctx, layouts, receiver, previewHeightDp = 220).apply {
+                    showLayout(language.layout, language.alpha)
+                    measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                    layout(0, 0, measuredWidth, measuredHeight)
+                }
+            }
+            check(views.all { it.layoutDirection == View.LAYOUT_DIRECTION_LTR })
+            check(views[0].recognitionGeometry!!.keys == views[1].recognitionGeometry!!.keys)
+        }
         val bar = KeyboardDisplayBar(context)
         bar.appearance(
             theme.copy(appearance = theme.appearance.copy(candidateFont = FontChoice("courier-prime"))),
@@ -132,6 +162,24 @@ internal object FontLibraryAudit {
         val arabicCell = requireNotNull(findLabel(bar, "سلام"))
         check(arabicCell.typeface == repository.resolve(FontChoice("noto-sans-arabic"))) {
             "Arabic candidate did not use cached script fallback"
+        }
+
+        val scopedTheme = theme.copy(appearance = theme.appearance.copy(
+            candidateFont = FontChoice("courier-prime"),
+            languageFonts = mapOf("ar" to LanguageFontOverride(candidateFont = FontChoice("amiri"))),
+        ))
+        fun renderScopedCandidates() = bar.render(KeyboardDisplayBar.Mode.CANDIDATES, listOf(
+            KeyboardDisplayBar.Item("hello", {}), KeyboardDisplayBar.Item("سلام", {})))
+        bar.appearance(scopedTheme.forTypingLanguage("ar"), KeyboardTypography())
+        renderScopedCandidates()
+        check(requireNotNull(findLabel(bar, "سلام")).typeface == repository.resolve(FontChoice("amiri")))
+        bar.appearance(scopedTheme.forTypingLanguage("en"), KeyboardTypography())
+        renderScopedCandidates()
+        check(requireNotNull(findLabel(bar, "سلام")).typeface == repository.resolve(FontChoice("noto-sans-arabic")))
+        bar.render(KeyboardDisplayBar.Mode.CANDIDATES, listOf(KeyboardDisplayBar.Item("hello", {})))
+        check(arabicCell.text.isEmpty() && arabicCell.contentDescription == null &&
+            !arabicCell.hasOnClickListeners() && !arabicCell.isClickable) {
+            "Unused candidate cell retained a prior editor label or action"
         }
 
         // Inspect the real toolbar state transitions, not just a model of them.

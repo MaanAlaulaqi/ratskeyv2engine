@@ -2,6 +2,7 @@ package com.ratskey.v2.ui
 
 import com.ratskey.v2.data.FillMode
 import com.ratskey.v2.data.ThemeFill
+import com.ratskey.v2.ui.shared.ColorContrast
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -11,18 +12,18 @@ class NativeUiTokensTest {
         val theme = NativeUiTokens.nearBlackTheme()
         assertEquals("Carbon", theme.name)
         listOf(theme.deck, theme.key, theme.function, theme.pressed).forEach { surface ->
-            assertTrue(NativeUiTokens.contrastRatio(theme.text, surface) >= 4.5)
+            assertTrue(ColorContrast.ratio(theme.text, surface) >= 4.5)
         }
         val tokens = NativeUiTokens.from(theme)
-        assertTrue(NativeUiTokens.contrastRatio(tokens.mutedText, theme.deck) >= 4.5)
-        assertTrue(NativeUiTokens.contrastRatio(tokens.highlightText, theme.deck) >= 4.5)
-        assertTrue(NativeUiTokens.contrastRatio(tokens.selectedText, tokens.selectedSurface) >= 4.5)
+        assertTrue(ColorContrast.ratio(tokens.mutedText, theme.deck) >= 4.5)
+        assertTrue(ColorContrast.ratio(tokens.highlightText, theme.deck) >= 4.5)
+        assertTrue(ColorContrast.ratio(tokens.selectedText, tokens.selectedSurface) >= 4.5)
         assertTrue(theme.deck != theme.key)
         assertTrue(theme.key != theme.function)
         assertTrue(theme.pressed != theme.function)
         assertTrue(tokens.selectedSurface != theme.accent)
         assertTrue(tokens.selectedSurface != theme.deck)
-        assertTrue(NativeUiTokens.contrastRatio(theme.text, tokens.selectedSurface) >= 4.5)
+        assertTrue(ColorContrast.ratio(theme.text, tokens.selectedSurface) >= 4.5)
     }
 
     @Test
@@ -58,8 +59,8 @@ class NativeUiTokensTest {
 
     @Test
     fun contrastChecksAccountForTranslucentText() {
-        assertEquals(1.0, NativeUiTokens.contrastRatio(0x00ffffff, 0xff000000.toInt()), 0.0001)
-        assertEquals(21.0, NativeUiTokens.contrastRatio(0xffffffff.toInt(), 0xff000000.toInt()), 0.0001)
+        assertEquals(1.0, ColorContrast.ratio(0x00ffffff, 0xff000000.toInt()), 0.0001)
+        assertEquals(21.0, ColorContrast.ratio(0xffffffff.toInt(), 0xff000000.toInt()), 0.0001)
     }
 
     @Test
@@ -86,9 +87,18 @@ class NativeUiTokensTest {
     }
 
     @Test
-    fun nativeVisualMetricsDoNotChangeExistingToolbarHeight() {
-        assertEquals(48, NativeUiTokens.toolbarHeightDp)
+    fun roleMetricsPreserveExistingGeometryAndAppearance() {
+        assertEquals(48, NativeUiTokens.imeToolbarHeightDp)
+        assertEquals(48, NativeUiTokens.pickerHeaderHeightDp)
+        assertEquals(48, NativeUiTokens.keyboardToolbarBudgetDp)
         assertEquals(48, NativeUiTokens.menuWidthDp)
-        assertTrue(NativeUiTokens.controlCornerDp <= 6)
+        assertEquals(6, NativeUiTokens.pickerCellCornerDp)
+        assertEquals(6, NativeUiTokens.pickerChipCornerDp)
+        assertEquals(6, NativeUiTokens.trackpadOverlayCornerDp)
+        assertEquals(6, NativeUiTokens.imeMenuPanelCornerDp)
+        val expected = PopupChipMetrics(17f, 56, 10, 3, 6)
+        assertEquals(expected, NativeUiTokens.alternateChipMetrics)
+        assertEquals(expected, NativeUiTokens.imeMenuChipMetrics)
+        assertNotSame(NativeUiTokens.alternateChipMetrics, NativeUiTokens.imeMenuChipMetrics)
     }
 }

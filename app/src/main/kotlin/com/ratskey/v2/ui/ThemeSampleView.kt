@@ -1,5 +1,7 @@
 package com.ratskey.v2.ui
 
+import com.ratskey.v2.R
+
 import android.content.Context
 import android.graphics.*
 import android.view.View
@@ -19,7 +21,7 @@ internal class ThemeSampleView(context: Context, theme: KeyboardTheme) : View(co
     private val emoji = listOf("😀", "😎", "👍", "🎉", "⭐", "♥", "🐱", "🌙", "🦝", "🌿", "🪻", "🎈", "🧡", "✨", "🍉", "🐾")
     private val words = listOf("hello", "world", "café", "سلام", "q", "w", "e", "r")
     private val punctuation = listOf(",", "'", "?", "\"", "!", ".", "⌫", "↵")
-    private val headers = listOf("Emoji  •  Unicode", "Search symbols", "Punctuation")
+    private val headers = listOf(context.getString(R.string.preview_emoji_unicode), context.getString(R.string.preview_search_symbols), context.getString(R.string.preview_punctuation))
     private val keyFaces = mutableMapOf<String, Typeface>()
     private val barFaces = mutableMapOf<String, Typeface>()
     private var typography = KeyboardTypography.read(prefs, theme.appearance.typography)
@@ -34,7 +36,7 @@ internal class ThemeSampleView(context: Context, theme: KeyboardTheme) : View(co
         set(value) { field = value; invalidate() }
 
     init {
-        contentDescription = "Sample keyboard appearance"
+        contentDescription = context.getString(R.string.preview_sample_keyboard_appearance)
         prepareFonts()
     }
 

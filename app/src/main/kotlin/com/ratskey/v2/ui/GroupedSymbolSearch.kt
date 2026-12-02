@@ -59,7 +59,7 @@ internal class GroupedSymbolSearch(
             return
         }
         val order = searchSectionOrder(priority)
-        if (q == cachedQuery) {
+        if (q == cachedQuery && cached.none { it.unavailable }) {
             publish(order.mapNotNull { section -> cached.firstOrNull { it.section == section } }, true)
             return
         }

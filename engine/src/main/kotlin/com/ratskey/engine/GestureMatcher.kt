@@ -13,11 +13,12 @@ class GestureMatcher(input: List<GestureTrace>) {
         private const val ALPHABET = 256
     }
 
-    private val traces = input.sortedWith { a, b -> (a.startTime - b.startTime).toInt() }
+    private val traces = input.sortedWith { a, b -> a.startTime.compareTo(b.startTime) }
     private val keys = Array(ALPHABET) { KeyCoverage() }
     private val landmarks = HashSet<Char>()
     private val landmarkSeen = BooleanArray(ALPHABET)
     private val landmarkBuffer = CharArray(ALPHABET)
+    // Fixed-depth scratch frames avoid allocating a new active-finger state for every search branch.
     private val stack = Array(LIMIT) { ActiveTraces() }
     private val distances = FloatArray(LIMIT * LIMIT)
     private val tags = IntArray(LIMIT * LIMIT)

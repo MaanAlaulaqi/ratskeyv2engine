@@ -56,6 +56,10 @@ object AppearanceRandomizer {
                     radiusDp = random.nextInt(10, 31) / 10f, intensity = random.nextInt(35, 76),
                     keys = random.nextBoolean(), hints = random.nextBoolean(), candidates = random.nextBoolean(),
                 ),
+                languageFonts = appearance.languageFonts.toSortedMap().mapValues { (code, override) ->
+                    override.copy(keyFont = override.keyFont?.let { font(random, code) },
+                        candidateFont = override.candidateFont?.let { font(random, code) })
+                },
                 typography = ProfileTypography(
                     random.nextInt(31, 44), random.nextInt(10, 14),
                     random.nextInt(16, 21), random.nextInt(13, 17),
@@ -96,8 +100,8 @@ object AppearanceRandomizer {
         )
     }
 
-    private fun font(random: Random): FontChoice {
-        val entry = FontCatalog.entries.random(random)
+    private fun font(random: Random, code: String? = null): FontChoice {
+        val entry = FontCatalog.entries.filter { code == null || if (code == "ar") it.supportsArabic else it.supportsLatin }.random(random)
         val weight = entry.supportedWeight(listOf(400, 500, 600).random(random))
         return FontChoice(entry.id, weight)
     }

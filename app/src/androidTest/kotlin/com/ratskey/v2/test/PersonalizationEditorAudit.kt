@@ -24,6 +24,7 @@ internal object PersonalizationEditorAudit {
         val saved = "PN04 save $suffix"
         val randomized = "PN05 random $suffix"
         val activated = "PN06 activate $suffix"
+        val randomFork = "RC8 random fork $suffix"
         val manager = instrumentation.startActivitySync(
             Intent(instrumentation.targetContext, ThemeManagerActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -58,6 +59,20 @@ internal object PersonalizationEditorAudit {
             report.appendLine("PASS creating and discarding a custom appearance draft does not alter the library or active profile")
 
             create(saved)
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            val originalHex = ui.controlText("#", prefix = true)
+            ui.setText("#ABCDEF")
+            ui.click("Cancel")
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            check(ui.controlText("#", prefix = true) == originalHex) { "Cancel changed the role draft" }
+            ui.setText("#123456")
+            ui.click("Linear", scroll = "ScrollView")
+            ui.setProgress("Angle", 137f)
+            ui.requireControl("Gradient preview")
+            ui.requireControl("Stop 1 · 0%", prefix = true)
+            ui.screenshot("color-role-sheet")
+            ui.click("Apply")
+            assertUnchanged()
             val keyId = if (active.appearance.candidateFont.id == "courier-prime") "amiri" else "courier-prime"
             val candidateId = if (keyId == "courier-prime") "amiri" else "courier-prime"
             ui.click("Fonts", scroll = "HorizontalScrollView")
@@ -70,6 +85,21 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("font-$candidateId")
             ui.requireControl(FontCatalog.label(keyId) + "  ›")
             ui.screenshot("font-$keyId")
+            ui.click("Default (all languages)", scroll = "ScrollView")
+            ui.click("العربية", scroll = "ListView")
+            ui.click(FontCatalog.label(keyId) + "  ›", scroll = "ScrollView")
+            ui.click("Cairo · ", prefix = true, scroll = "ListView")
+            ui.requireControl("Cairo  ›")
+            ui.requireControl("Use default key font") { it.isEnabled }
+            ui.requireControl("Use default candidate font") { !it.isEnabled }
+            ui.click("Use default key font", scroll = "ScrollView")
+            ui.requireControl("Use default key font") { !it.isEnabled }
+            ui.click(FontCatalog.label(keyId) + "  ›", scroll = "ScrollView")
+            ui.click("Amiri · ", prefix = true, scroll = "ListView")
+            ui.screenshot("arabic-language-font")
+            ui.click("العربية", scroll = "ScrollView")
+            ui.click("Default (all languages)", scroll = "ListView")
+            ui.requireControl(FontCatalog.label(keyId) + "  ›")
             ui.requireControl("Glow on key labels") { it.isCheckable }
             if (!active.appearance.textGlow.keys) ui.click("Glow on key labels", scroll = "ScrollView")
             if (!active.appearance.textGlow.hints) ui.click("Glow on secondary hints", scroll = "ScrollView")
@@ -96,11 +126,22 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("density")
             assertUnchanged()
             ui.click("Save", scroll = "ScrollView")
-            ui.await("saved profile returns to library") { ui.visibleName("+ Create custom profile") }
+            ui.await("saved profile stays in editor") {
+                ui.visibleName(saved) && store.profiles().any { it.name == saved }
+            }
+            ui.requireControl("Save") { it.isEnabled }
+            ui.requireControl("Apply") { it.isEnabled }
             val stored = store.profiles().single { it.name == saved }
             val appearance = stored.appearance
+            check(stored.deck == 0xff123456.toInt())
+            check(stored.deckFill.mode == com.ratskey.v2.data.FillMode.LINEAR && stored.deckFill.angle == 137)
+            report.appendLine("PASS role color sheet cancellation, exact hex, gradient mode and angle apply only to the draft")
             check(appearance.keyFont.id == keyId) { "Key font not saved: ${appearance.keyFont}" }
             check(appearance.candidateFont.id == candidateId) { "Candidate font not saved: ${appearance.candidateFont}" }
+            check(appearance.languageFonts["ar"]?.keyFont?.id == "amiri")
+            check(appearance.languageFonts["ar"]?.candidateFont == null)
+            check(appearance.keyFontFor("en").id == keyId)
+            report.appendLine("PASS language-specific font editor inheritance, reset, Arabic preview and persistent override")
             check(appearance.keys.radiusDp == 9f) { "Key radius not saved: ${appearance.keys.radiusDp}" }
             check(appearance.firstTrail.style == TrailStyle.NEON)
             check(appearance.secondTrail.style == TrailStyle.EMOJI)
@@ -111,6 +152,27 @@ internal object PersonalizationEditorAudit {
             check(store.active() == active)
             check(store.profiles().filterNot { it.name == saved } == before)
             report.appendLine("PASS explicit inactive Save persists Arabic and typewriter fonts, key visuals, independent finger styles, text glow and density; original profile is untouched")
+            // Roll from an existing custom profile. Saving the roll must name a new
+            // profile, and the carefully edited source must remain byte-for-byte unchanged.
+            ui.click("Randomize", scroll = "HorizontalScrollView")
+            ui.click("Randomize preview", scroll = "ScrollView")
+            ui.requireControl("Randomized preview · 1")
+            check(store.profiles().single { it.name == saved } == stored)
+            ui.click("Save", scroll = "ScrollView")
+            ui.requireControl("Save as new profile")
+            ui.setText(randomFork)
+            ui.click("Save")
+            ui.await("random fork named and saved without leaving editor") {
+                ui.visibleName(randomFork) && store.profiles().any { it.name == randomFork }
+            }
+            check(store.profiles().single { it.name == saved } == stored)
+            check(store.original(saved) == active.copy(name = saved))
+            check(store.original(randomFork) == stored.copy(name = randomFork))
+            check(store.active() == active)
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.await("clean saved editor returns to library without a discard prompt") { ui.visibleName("+ Create custom profile") }
+            report.appendLine("PASS randomizing an existing profile forks a named draft and saves separately without altering the source or closing the editor")
+            store.delete(randomFork)
             store.delete(saved)
             assertUnchanged()
 
@@ -159,16 +221,20 @@ internal object PersonalizationEditorAudit {
             ui.screenshot("random-preview")
             // Compare visible preview controls before and after undoing a subsequent roll.
             ui.click("Colors", scroll = "HorizontalScrollView")
-            val previewColor = ui.controlText("Base color", prefix = true)
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            val previewColor = ui.controlText("#", prefix = true)
+            ui.click("Cancel")
             ui.click("Randomize", scroll = "HorizontalScrollView")
             reroll(3)
             ui.click("Undo", scroll = "ScrollView")
             ui.requireControl("Previous preview restored")
             ui.requireControl("Undo") { !it.isEnabled }
             ui.click("Colors", scroll = "HorizontalScrollView")
-            check(ui.controlText("Base color", prefix = true) == previewColor) {
+            ui.click("Keyboard background", prefix = true, scroll = "ScrollView")
+            check(ui.controlText("#", prefix = true) == previewColor) {
                 "Undo did not restore the previous preview color"
             }
+            ui.click("Cancel")
             assertUnchanged()
             ui.click("Cancel", scroll = "ScrollView")
             ui.click("Discard")
@@ -183,7 +249,11 @@ internal object PersonalizationEditorAudit {
             ui.setText(randomized)
             assertUnchanged()
             ui.click("Save")
-            ui.await("randomized profile saved") { ui.visibleName("+ Create custom profile") }
+            ui.await("randomized profile saved in editor") {
+                ui.visibleName(randomized) && store.profiles().any { it.name == randomized }
+            }
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.await("clean randomized editor returns to library") { ui.visibleName("+ Create custom profile") }
             val randomProfile = store.profiles().single { it.name == randomized }
             check(store.original(randomized) == active.copy(name = randomized))
             check(randomProfile.appearance.keyFont == active.appearance.keyFont)
@@ -207,20 +277,25 @@ internal object PersonalizationEditorAudit {
                 SymbolDensity.COMFORTABLE
             }
             assertUnchanged()
-            ui.click("Save & activate", scroll = "ScrollView")
-            ui.await("activated profile in library") { ui.visibleName("+ Create custom profile") }
+            ui.click("Apply", scroll = "ScrollView")
+            ui.await("applied profile stays in editor") { ui.visibleName(activated) && store.active().name == activated }
             val activatedProfile = store.profiles().single { it.name == activated }
             check(activatedProfile == store.active())
             check(activatedProfile.appearance.density == activationDensity)
             check(store.original(activated) == active.copy(name = activated))
             check(store.profiles().filterNot { it.name == activated } == before)
             ui.screenshot("saved-active")
+            // Apply updates the save snapshot. Back from an unchanged persisted editor
+            // returns directly to the gallery, not to a false unsaved-changes prompt.
+            ui.click("Cancel", scroll = "ScrollView")
+            ui.await("applied profile in library") { ui.visibleName("+ Create custom profile") }
             store.select(active.name)
             store.delete(activated)
             assertUnchanged()
-            report.appendLine("PASS explicit Save & activate persists appearance and selects the intended profile")
+            report.appendLine("PASS explicit Apply persists appearance, selects the intended profile and stays in editor")
         } finally {
             store.delete(cancelled)
+            store.delete(randomFork)
             store.delete(saved)
             store.delete(randomized)
             store.delete(activated)
@@ -261,10 +336,13 @@ internal object PersonalizationEditorAudit {
             ui.requireControl("Lock keys") { it.isChecked }
             ui.requireControl("Lock density") { it.isChecked }
 
-            // The entire editor, including the transactional footer, must remain reachable.
+            // The entire editor, including both transactional outcomes, must remain reachable.
             ui.requireControl("Save as new") { it.isEnabled }
             ui.requireControl("Save") { it.isEnabled }
-            ui.requireControl("Save & activate") { it.isEnabled }
+            ui.requireControl("Apply") { it.isEnabled }
+            ui.click("Save", scroll = "ScrollView")
+            ui.requireControl("Save as new profile")
+            ui.click("Cancel")
             ui.requireControl("Cancel") { it.isEnabled }
             ui.screenshot("compact-save-footer")
             check(store.active() == active && store.profiles() == before)
