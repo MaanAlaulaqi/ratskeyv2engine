@@ -19,6 +19,7 @@ import kotlin.math.abs
  */
 internal class CursorTrackpad(
     private val connection: () -> InputConnection?,
+    private val spatialEnabled: Boolean = TrackpadGeometryPolicy.useRemoteBounds(Build.VERSION.SDK_INT),
     private val select: (Int, Int) -> Boolean,
 ) {
     private var buffer: TrackpadBuffer? = null
@@ -30,6 +31,7 @@ internal class CursorTrackpad(
     private var spatial: Spatial? = null
     private var moved = false
     private var requested = false
+    private var monitoring = false
     private var selecting = false
     private var selectionAnchor: Int? = null
     private var remainderX = 0f
@@ -43,7 +45,7 @@ internal class CursorTrackpad(
         if (connection() !== current) return false
         buffer = snapshot
         editor = current
-        if (Build.VERSION.SDK_INT >= 34) {
+        if (Build.VERSION.SDK_INT >= 34 && spatialEnabled) {
             // Bounds are an optional optimization; an unsupported remote query must
             // not cancel the bounded relative-motion fallback.
             try { requestAnchor(current) } catch (_: RuntimeException) { }
@@ -85,7 +87,7 @@ internal class CursorTrackpad(
 
     @TargetApi(34)
     private fun requestAnchor(editor: InputConnection) {
-        editor.requestCursorUpdates(
+        monitoring = editor.requestCursorUpdates(
             InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR,
             InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER or
                 InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS or
@@ -95,7 +97,7 @@ internal class CursorTrackpad(
 
     @TargetApi(34)
     fun anchor(info: CursorAnchorInfo) {
-        if (Build.VERSION.SDK_INT < 34 || moved || requested) return
+        if (Build.VERSION.SDK_INT < 34 || !spatialEnabled || !monitoring || moved || requested) return
         val snapshot = buffer ?: return
         val current = editor ?: return
         if (info.selectionEnd != snapshot.position || info.selectionStart != snapshot.position)
@@ -242,6 +244,8 @@ internal class CursorTrackpad(
         selecting = false
         selectionAnchor = null
         val previousEditor = editor
+        val cancelMonitor = monitoring
+        monitoring = false
         editor = null
         buffer = null
         spatial = null
@@ -249,9 +253,9 @@ internal class CursorTrackpad(
         moved = false
         remainderX = 0f
         remainderY = 0f
-        if (Build.VERSION.SDK_INT >= 34) {
+        if (Build.VERSION.SDK_INT >= 34 && cancelMonitor && previousEditor != null && connection() === previousEditor) {
             try {
-                previousEditor?.requestCursorUpdates(0)
+                previousEditor.requestCursorUpdates(0)
             } catch (_: RuntimeException) {
                 // Local state must be released even if the old remote editor is gone.
                 android.util.Log.w("RatsKeyTrackpad", "Unable to cancel old cursor updates")
